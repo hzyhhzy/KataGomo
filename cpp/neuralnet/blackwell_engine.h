@@ -1,0 +1,192 @@
+#ifndef NEURALNET_BLACKWELL_ENGINE_H_
+#define NEURALNET_BLACKWELL_ENGINE_H_
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+struct CUstream_st;
+typedef struct CUstream_st* cudaStream_t;
+
+namespace bw {
+
+enum class BlackwellMode {
+  AUTO = -1,                // Unified zero-calib PERFECT (<= 0.005) default: perf_int8_mx8 across all models (C=256 & C=384)
+  MXFP8 = 0,                // Zero-calib all-MXFP8 + FP16 MegaAttn-V3
+  PERF_DN_NVFP4 = 1,        // 36L DOWN GPTQ-NVFP4 + MXFP8 + FP16 MegaAttn-V3 (C384)
+  PERF_HYB16_NVFP4 = 2,     // Mid-16L Fused Dual-FFN NVFP4 + 36L DOWN NVFP4 + FP16 MegaAttn-V3 (C384)
+  PERF_HYB20_NVFP4 = 3,     // Mid-20L Fused Dual-FFN NVFP4 + 36L DOWN NVFP4 + FP16 MegaAttn-V3 (C384)
+  HYB_FFN_NVFP4 = 4,        // All-L Fused Dual-FFN NVFP4 + DOWN NVFP4 + FP16 MegaAttn-V3 (C384)
+  HYB_FFN_NVFP4_FP8A = 5,   // All-L Fused Dual-FFN NVFP4 + DOWN NVFP4 + FP8 MegaAttn-V3 (C384)
+  INT8 = 6,                 // Zero-calib all-Fused INT8 + FP16 MegaAttn-V3 (PERFECT <=0.005 on C256 & C384)
+  PERF_INT8_MX8 = 7,        // Zero-calib Fused INT8 (QKV + Dual-FFN) + MXFP8 (OUT + DN) + FP16 Attn (unified PERFECT default!)
+  PERF_INT8_MX8_FP8A = 8,   // Same as PERF_INT8_MX8 + FP8 MegaAttn-V3
+  MXFP8_FP8A = 9,           // Zero-calib all-MXFP8 + FP8 MegaAttn-V3
+};
+
+const char* modeToString(BlackwellMode mode);
+BlackwellMode parseModeString(const std::string& s, bool& ok);
+
+struct BwqLayerData {
+  float g_ug = 0.0f;
+  float g_dn = 0.0f;
+  std::vector<uint8_t> w_ug;
+  std::vector<uint8_t> s_ug;
+  std::vector<uint8_t> w_dn;
+  std::vector<uint8_t> s_dn;
+};
+
+struct BwqFileData {
+  bool loaded = false;
+  std::string path;
+  uint32_t numLayers = 0;
+  uint32_t trunkChannels = 0;
+  uint32_t ffnChannels = 0;
+  std::vector<BwqLayerData> layers;
+};
+
+bool loadBwqFile(const std::string& path, BwqFileData& out, std::string& errMsg);
+
+struct HostLayerDesc {
+  std::vector<float> norm1Gamma; // [C]
+  float norm1Eps = 1e-6f;
+  bool useQKNorm = true;
+  std::vector<float> qGamma;     // [32] if useQKNorm
+  float qEps = 1e-6f;
+  std::vector<float> kGamma;     // [32] if useQKNorm
+  float kEps = 1e-6f;
+  std::vector<float> norm2Gamma; // [C]
+  float norm2Eps = 1e-6f;
+
+  // Learned 2D RoPE cos/sin interleaved as [row=225][h=H][p=16][2] (cos, sin)
+  std::vector<float> ropeCosSin; // 225 * H * 16 * 2
+
+  // Row-major [outC, inC] FP32 weights (already transposed from KataGo's [inC, outC])
+  std::vector<float> wQkv;   // [3*C, C]
+  std::vector<float> wOut;   // [C, C]
+  std::vector<float> wUg;    // [2*FFN, C] (0..FFN-1 = linear1, FFN..2*FFN-1 = linearGate)
+  std::vector<float> wDown;  // [C, FFN]
+  float swigluClip = 0.0f;
+};
+
+struct HostModelData {
+  int nnXLen = 15;
+  int nnYLen = 15;
+  int numInputChannels = 22;
+  int numGlobalChannels = 39;
+  int trunkChannels = 384;   // Supported: 256 or 384
+  int numHeads = 12;         // Supported: 8 (C=256) or 12 (C=384)
+  int headDim = 32;
+  int ffnChannels = 1024;    // Supported: 768 (C=256) or 1024 (C=384)
+  int numLayers = 36;
+  bool useQKNorm = true;
+
+  // Stem combined [C, 256] FP32 (0..197 = 3x3 conv patch, 198..236 = global linear, 237..255 = 0)
+  std::vector<float> wStem; // [C * 256]
+
+  // Trunk layers
+  std::vector<HostLayerDesc> layers;
+
+  // Trunk tip BN + activation
+  std::vector<float> tipScale; // [C]
+  std::vector<float> tipBias;  // [C]
+  int tipAct = 3;
+
+  // Policy head
+  int p1Channels = 48;
+  int g1Channels = 48;
+  std::vector<float> wP1;          // [p1, C]
+  std::vector<float> wG1;          // [g1, C]
+  std::vector<float> g1Scale;      // [g1]
+  std::vector<float> g1Bias;       // [g1]
+  int g1Act = 3;
+  std::vector<float> wGpoolToBias; // [3*g1, p1] (input-major)
+  std::vector<float> p1Scale;      // [p1]
+  std::vector<float> p1Bias;       // [p1]
+  int p1Act = 3;
+  std::vector<float> wP2;          // [p1]
+  std::vector<float> wGpoolToPass; // [3*g1]
+
+  // Value head
+  int v1Channels = 96;
+  int v2Channels = 128;
+  int numValueChannels = 3;
+  int numScoreValueChannels = 6;
+  std::vector<float> wV1;    // [v1, C]
+  std::vector<float> v1Scale;// [v1]
+  std::vector<float> v1Bias; // [v1]
+  int v1Act = 3;
+  std::vector<float> wOwn;   // [v1]
+  std::vector<float> wV2;    // [3*v1, v2]
+  std::vector<float> bV2;    // [v2]
+  int v2Act = 3;
+  std::vector<float> wV3;    // [v2, numValue]
+  std::vector<float> bV3;    // [numValue]
+  std::vector<float> wSV3;   // [v2, numScoreValue]
+  std::vector<float> bSV3;   // [numScoreValue]
+};
+
+struct BlackwellFullEngineImpl;
+
+class BlackwellFullEngine {
+ public:
+  BlackwellFullEngine();
+  ~BlackwellFullEngine();
+
+  BlackwellFullEngine(const BlackwellFullEngine&) = delete;
+  BlackwellFullEngine& operator=(const BlackwellFullEngine&) = delete;
+
+  void init(
+    int gpuIdx,
+    int batchSize,
+    bool inputsUseNHWC,
+    bool hasMask,
+    BlackwellMode mode,
+    const HostModelData& model,
+    const BwqFileData* bwq
+  );
+
+  void runFullIO(
+    int actualBatchSize,
+    const float* hostSpatial,
+    const float* hostGlobal,
+    float* hostPolicy,
+    float* hostValue,
+    float* hostScoreValue,
+    float* hostOwnership
+  );
+
+  void uploadInputsAsync(
+    int actualBatchSize,
+    const float* hostSpatial,
+    const float* hostGlobal
+  );
+
+  void launchGraphAsync();
+  void poisonDeviceOutputsAsync(int actualBatchSize);
+
+  void downloadOutputsAsync(
+    int actualBatchSize,
+    float* hostPolicy,
+    float* hostValue,
+    float* hostScoreValue,
+    float* hostOwnership
+  );
+
+  void synchronizeStream();
+  cudaStream_t getStream() const;
+  int getMaxBatchSize() const;
+  int getAttnVariant() const;
+  const char* getAttnVariantName() const;
+  BlackwellMode getMode() const;
+  bool usesBwqWeights() const;
+  bool isMasked() const;
+
+ private:
+  BlackwellFullEngineImpl* impl;
+};
+
+} // namespace bw
+
+#endif // NEURALNET_BLACKWELL_ENGINE_H_

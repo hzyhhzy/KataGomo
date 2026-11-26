@@ -462,7 +462,7 @@ int NNEvaluator::getBenchmarkNumGlobalFeatures() const {
   return NNModelVersion::getNumGlobalFeatures(modelVersion);
 }
 
-#if !defined(USE_CUDA_BACKEND)
+#if !defined(USE_CUDA_BACKEND) && !defined(USE_BLACKWELL_BACKEND)
 bool NeuralNet::getBenchmarkRouteProof(
   const ComputeHandle* computeHandle,
   BenchmarkRouteProof& proof
