@@ -1,13 +1,17 @@
-#ifdef USE_BLACKWELL_BACKEND
+#ifdef USE_FASTCUDA_BACKEND
 
 #include "../neuralnet/nninterface.h"
-#include "../neuralnet/blackwell_engine.h"
+#include "../neuralnet/fastcuda_engine.h"
 #include "../neuralnet/desc.h"
 #include "../neuralnet/modelversion.h"
 #include "../neuralnet/nneval.h"
 #include "../neuralnet/nninputs.h"
 
 #include <cuda_runtime.h>
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+#endif
 
 #include <atomic>
 #include <cmath>
@@ -23,9 +27,9 @@ using namespace std;
 
 namespace {
 
-void bwCudaErr(const char* op, cudaError_t err) {
+void fcCudaErr(const char* op, cudaError_t err) {
   if(err != cudaSuccess) {
-    throw StringError(string("Blackwell backend CUDA error in ") + op + ": " + cudaGetErrorString(err));
+    throw StringError(string("FastCUDA backend CUDA error in ") + op + ": " + cudaGetErrorString(err));
   }
 }
 
@@ -51,29 +55,27 @@ void transposeMatMulToOutIn(const MatMulLayerDesc& mm, vector<float>& dst, size_
   }
 }
 
-void buildHostModelData(const ModelDesc& desc, bw::HostModelData& out) {
+void buildHostModelData(const ModelDesc& desc, fc::HostModelData& out) {
   const TrunkDesc& trunk = desc.trunk;
   if(desc.numInputChannels != 22 || desc.numInputGlobalChannels != 39)
-    throw StringError("Blackwell backend requires V101 22 spatial / 39 global input channels");
+    throw StringError("FastCUDA backend requires V101 22 spatial / 39 global input channels");
 
   const int C = trunk.trunkNumChannels;
   if(C != 256 && C != 384)
-    throw StringError("Blackwell backend requires trunkNumChannels == 256 or 384");
+    throw StringError("FastCUDA backend requires trunkNumChannels == 256 or 384");
   const int expectedH = C / 32;
   const int expectedFfn = (C == 256) ? 768 : 1024;
 
   if(trunk.initialConv.convXSize != 3 || trunk.initialConv.convYSize != 3 ||
      trunk.initialConv.inChannels != 22 || trunk.initialConv.outChannels != C ||
      trunk.initialConv.dilationX != 1 || trunk.initialConv.dilationY != 1)
-    throw StringError("Blackwell backend requires 3x3 dilation=1 initialConv (22 -> C)");
+    throw StringError("FastCUDA backend requires 3x3 dilation=1 initialConv (22 -> C)");
   if(trunk.initialMatMul.inChannels != 39 || trunk.initialMatMul.outChannels != C)
-    throw StringError("Blackwell backend requires initialMatMul (39 -> C)");
+    throw StringError("FastCUDA backend requires initialMatMul (39 -> C)");
   if(trunk.blocks.empty() || (trunk.blocks.size() % 2) != 0)
-    throw StringError("Blackwell backend requires paired Attention + FFN transformer blocks");
+    throw StringError("FastCUDA backend requires paired Attention + FFN transformer blocks");
 
-  out = bw::HostModelData();
-  out.nnXLen = 15;
-  out.nnYLen = 15;
+  out = fc::HostModelData();
   out.numInputChannels = 22;
   out.numGlobalChannels = 39;
   out.trunkChannels = C;
@@ -106,22 +108,22 @@ void buildHostModelData(const ModelDesc& desc, bw::HostModelData& out) {
     const auto& attnPair = trunk.blocks[(size_t)(2 * i)];
     const auto& ffnPair  = trunk.blocks[(size_t)(2 * i + 1)];
     if(attnPair.first != TRANSFORMER_ATTENTION_BLOCK_KIND || ffnPair.first != TRANSFORMER_FFN_BLOCK_KIND)
-      throw StringError("Blackwell backend requires alternating TransformerAttention / TransformerFFN blocks");
+      throw StringError("FastCUDA backend requires alternating TransformerAttention / TransformerFFN blocks");
 
     const TransformerAttentionDesc* attn = static_cast<const TransformerAttentionDesc*>(attnPair.second.get());
     const TransformerFFNDesc* ffn = static_cast<const TransformerFFNDesc*>(ffnPair.second.get());
 
     if(attn->numHeads != expectedH || attn->numKVHeads != expectedH ||
        attn->qHeadDim != 32 || attn->vHeadDim != 32 || !attn->useRope)
-      throw StringError("Blackwell backend requires H=C/32, KVH=H, D=32, RoPE attention");
+      throw StringError("FastCUDA backend requires H=C/32, KVH=H, D=32, RoPE attention");
     if(ffn->numChannels != C || ffn->ffnChannels != expectedFfn || !ffn->useSwiGLU)
-      throw StringError("Blackwell backend requires matching SwiGLU FFN (FFN=768 for C=256, FFN=1024 for C=384)");
+      throw StringError("FastCUDA backend requires matching SwiGLU FFN (FFN=768 for C=256, FFN=1024 for C=384)");
 
     if(i == 0) firstUseQKNorm = attn->useQKNorm;
     else if(attn->useQKNorm != firstUseQKNorm)
-      throw StringError("Blackwell backend requires uniform useQKNorm across all layers");
+      throw StringError("FastCUDA backend requires uniform useQKNorm across all layers");
 
-    bw::HostLayerDesc& L = out.layers[(size_t)i];
+    fc::HostLayerDesc& L = out.layers[(size_t)i];
     L.norm1Gamma = attn->preLN.weight;
     L.norm1Eps   = attn->preLN.epsilon;
     L.useQKNorm  = attn->useQKNorm;
@@ -134,23 +136,6 @@ void buildHostModelData(const ModelDesc& desc, bw::HostModelData& out) {
     L.norm2Gamma = ffn->preLN.weight;
     L.norm2Eps   = ffn->preLN.epsilon;
     L.swigluClip = ffn->swigluClip;
-
-    // Precompute 2D RoPE cos/sin as [row=225][h=H][p=16][2]
-    vector<float> cosTab, sinTab;
-    attn->computeRopeCosSin(15, 15, 225, cosTab, sinTab);
-    L.ropeCosSin.resize((size_t)225 * (size_t)expectedH * 16 * 2);
-    for(int row = 0; row < 225; row++) {
-      for(int h = 0; h < expectedH; h++) {
-        for(int p = 0; p < 16; p++) {
-          const size_t srcIdx = attn->learnableRope
-            ? (((size_t)h * 16 + (size_t)p) * 225 + (size_t)row)
-            : ((size_t)p * 225 + (size_t)row);
-          const size_t dstIdx = (((size_t)row * (size_t)expectedH + (size_t)h) * 16 + (size_t)p) * 2;
-          L.ropeCosSin[dstIdx]     = cosTab[srcIdx];
-          L.ropeCosSin[dstIdx + 1] = sinTab[srcIdx];
-        }
-      }
-    }
 
     L.wQkv.resize((size_t)(3 * C) * (size_t)C);
     transposeMatMulToOutIn(attn->qProj, L.wQkv, 0);
@@ -179,7 +164,7 @@ void buildHostModelData(const ModelDesc& desc, bw::HostModelData& out) {
      ph.g1Conv.convXSize != 1 || ph.g1Conv.convYSize != 1 ||
      ph.p2Conv.convXSize != 1 || ph.p2Conv.convYSize != 1 ||
      ph.p2Conv.outChannels != 1)
-    throw StringError("Blackwell backend requires 1x1 policy head convs with p2Channels == 1");
+    throw StringError("FastCUDA backend requires 1x1 policy head convs with p2Channels == 1");
 
   out.p1Channels   = ph.p1Conv.outChannels;
   out.g1Channels   = ph.g1Conv.outChannels;
@@ -198,7 +183,7 @@ void buildHostModelData(const ModelDesc& desc, bw::HostModelData& out) {
   if(vh.v1Conv.convXSize != 1 || vh.v1Conv.convYSize != 1 ||
      vh.vOwnershipConv.convXSize != 1 || vh.vOwnershipConv.convYSize != 1 ||
      vh.vOwnershipConv.outChannels != 1)
-    throw StringError("Blackwell backend requires 1x1 value head convs with ownershipChannels == 1");
+    throw StringError("FastCUDA backend requires 1x1 value head convs with ownershipChannels == 1");
 
   out.v1Channels            = vh.v1Conv.outChannels;
   out.v2Channels            = vh.v2Mul.outChannels;
@@ -217,6 +202,34 @@ void buildHostModelData(const ModelDesc& desc, bw::HostModelData& out) {
   out.bSV3  = vh.sv3Bias.weights;
 }
 
+void buildRopeCosSinForBoard(const ModelDesc& desc, int nnXLen, int nnYLen, vector<vector<float>>& outRope) {
+  const TrunkDesc& trunk = desc.trunk;
+  const int numLayers = (int)(trunk.blocks.size() / 2);
+  const int expectedH = trunk.trunkNumChannels / 32;
+  const int S = nnXLen * nnYLen;
+  outRope.resize((size_t)numLayers);
+  for(int i = 0; i < numLayers; i++) {
+    const TransformerAttentionDesc* attn =
+      static_cast<const TransformerAttentionDesc*>(trunk.blocks[(size_t)(2 * i)].second.get());
+    vector<float> cosTab, sinTab;
+    attn->computeRopeCosSin(nnXLen, nnYLen, S, cosTab, sinTab);
+    vector<float>& dst = outRope[(size_t)i];
+    dst.resize((size_t)S * (size_t)expectedH * 16 * 2);
+    for(int row = 0; row < S; row++) {
+      for(int h = 0; h < expectedH; h++) {
+        for(int p = 0; p < 16; p++) {
+          const size_t srcIdx = attn->learnableRope
+            ? (((size_t)h * 16 + (size_t)p) * (size_t)S + (size_t)row)
+            : ((size_t)p * (size_t)S + (size_t)row);
+          const size_t dstIdx = (((size_t)h * (size_t)S + (size_t)row) * 16 + (size_t)p) * 2;
+          dst[dstIdx]     = cosTab[srcIdx];
+          dst[dstIdx + 1] = sinTab[srcIdx];
+        }
+      }
+    }
+  }
+}
+
 } // namespace
 
 //------------------------------------------------------------------------------
@@ -224,7 +237,7 @@ void buildHostModelData(const ModelDesc& desc, bw::HostModelData& out) {
 struct LoadedModel {
   ModelDesc modelDesc;
   string modelFile;
-  bw::HostModelData hostData;
+  fc::HostModelData hostData;
 
   LoadedModel(const string& fileName, const string& expectedSha256)
     : modelFile(fileName) {
@@ -240,46 +253,46 @@ struct LoadedModel {
 struct ComputeContext {
   int nnXLen;
   int nnYLen;
-  bw::BlackwellMode mode;
-  bw::BwqFileData bwq;
+  fc::FastCudaMode mode;
+  fc::QuantSidecarData sidecar;
 
   ComputeContext(int xLen, int yLen, Logger* logger, const LoadedModel* loadedModel)
-    : nnXLen(xLen), nnYLen(yLen), mode(bw::BlackwellMode::AUTO) {
-    if(nnXLen != 15 || nnYLen != 15)
-      throw StringError("Blackwell backend requires 15x15 NN buffer size (smaller boards supported via mask with requireMaxBoardSize=false)");
+    : nnXLen(xLen), nnYLen(yLen), mode(fc::FastCudaMode::AUTO) {
+    if(!((nnXLen == 15 && nnYLen == 15) || (nnXLen == 19 && nnYLen == 19)))
+      throw StringError("FastCUDA backend requires 15x15 or 19x19 NN buffer size (smaller boards supported via mask with requireMaxBoardSize=false)");
 
-    const char* envMode = std::getenv("KATAGO_BLACKWELL_MODE");
+    const char* envMode = std::getenv("KATAGO_FASTCUDA_MODE");
     if(envMode != nullptr && envMode[0] != '\0') {
       bool ok = false;
-      mode = bw::parseModeString(string(envMode), ok);
+      mode = fc::parseModeString(string(envMode), ok);
       if(!ok)
-        throw StringError(string("Blackwell backend: invalid KATAGO_BLACKWELL_MODE=") + envMode);
+        throw StringError(string("FastCUDA backend: invalid KATAGO_FASTCUDA_MODE=") + envMode);
     }
 
     const bool wantsNvfp4 =
-      mode == bw::BlackwellMode::PERF_DN_NVFP4 ||
-      mode == bw::BlackwellMode::PERF_HYB16_NVFP4 ||
-      mode == bw::BlackwellMode::PERF_HYB20_NVFP4 ||
-      mode == bw::BlackwellMode::HYB_FFN_NVFP4 ||
-      mode == bw::BlackwellMode::HYB_FFN_NVFP4_FP8A;
+      mode == fc::FastCudaMode::PERF_DN_NVFP4 ||
+      mode == fc::FastCudaMode::PERF_HYB16_NVFP4 ||
+      mode == fc::FastCudaMode::PERF_HYB20_NVFP4 ||
+      mode == fc::FastCudaMode::HYB_FFN_NVFP4 ||
+      mode == fc::FastCudaMode::HYB_FFN_NVFP4_FP8A;
 
-    const char* envBwq = std::getenv("KATAGO_BLACKWELL_BWQ");
-    string bwqPath;
-    if(envBwq != nullptr && envBwq[0] != '\0') {
-      bwqPath = string(envBwq);
+    const char* envSidecar = std::getenv("KATAGO_FASTCUDA_SIDECAR");
+    string sidecarPath;
+    if(envSidecar != nullptr && envSidecar[0] != '\0') {
+      sidecarPath = string(envSidecar);
     } else if(wantsNvfp4 && loadedModel != nullptr) {
-      bwqPath = loadedModel->modelFile + ".bwq";
+      sidecarPath = loadedModel->modelFile + ".bwq";
     }
 
-    if(!bwqPath.empty()) {
+    if(!sidecarPath.empty()) {
       string errMsg;
-      if(bw::loadBwqFile(bwqPath, bwq, errMsg)) {
+      if(fc::loadQuantSidecar(sidecarPath, sidecar, errMsg)) {
         if(logger != nullptr)
-          logger->write("Blackwell backend loaded GPTQ-NVFP4 sidecar: " + bwqPath);
-      } else if(envBwq != nullptr && envBwq[0] != '\0') {
-        throw StringError("Blackwell backend failed to load KATAGO_BLACKWELL_BWQ: " + errMsg);
+          logger->write("FastCUDA backend loaded GPTQ-NVFP4 sidecar: " + sidecarPath);
+      } else if(envSidecar != nullptr && envSidecar[0] != '\0') {
+        throw StringError("FastCUDA backend failed to load KATAGO_FASTCUDA_SIDECAR: " + errMsg);
       } else if(logger != nullptr) {
-        logger->write("Blackwell backend: no sidecar at " + bwqPath + ", falling back to online RTN NVFP4");
+        logger->write("FastCUDA backend: no sidecar at " + sidecarPath + ", falling back to online RTN NVFP4");
       }
     }
   }
@@ -296,7 +309,7 @@ struct ComputeHandle {
   bool inputsUseNHWC;
   int gpuIdx;
 
-  unique_ptr<bw::BlackwellFullEngine> engine;
+  unique_ptr<fc::FastCudaFullEngine> engine;
 
 #ifdef KATAGO_BUILD_BENCHMARKNN
   uint64_t invocationSerial = 0;
@@ -311,7 +324,8 @@ struct ComputeHandle {
     int maxBatchSz,
     bool exactLen,
     bool nhwcIn,
-    int gpuIdxForThisThread
+    int gpuIdxForThisThread,
+    int concurrentStreams
   ) :
     context(ctx),
     loadedModel(model),
@@ -323,39 +337,49 @@ struct ComputeHandle {
     inputsUseNHWC(nhwcIn),
     gpuIdx(gpuIdxForThisThread < 0 ? 0 : gpuIdxForThisThread)
   {
-    if(nnXLen != 15 || nnYLen != 15)
-      throw StringError("Blackwell backend requires 15x15 NN buffer size");
+    if(!((nnXLen == 15 && nnYLen == 15) || (nnXLen == 19 && nnYLen == 19)))
+      throw StringError("FastCUDA backend requires 15x15 or 19x19 NN buffer size");
     if(maxBatchSize <= 0)
-      throw StringError("Blackwell backend requires positive maxBatchSize");
+      throw StringError("FastCUDA backend requires positive maxBatchSize");
 
     bool hasMask = !requireExactNNLen;
-    const char* envMask = std::getenv("KATAGO_BLACKWELL_FORCE_MASK");
+    const char* envMask = std::getenv("KATAGO_FASTCUDA_FORCE_MASK");
     if(envMask != nullptr && std::strcmp(envMask, "1") == 0) {
       hasMask = true;
     }
 
-    engine = make_unique<bw::BlackwellFullEngine>();
+    vector<vector<float>> ropePerLayer;
+    buildRopeCosSinForBoard(model->modelDesc, nnXLen, nnYLen, ropePerLayer);
+
+    engine = make_unique<fc::FastCudaFullEngine>();
     engine->init(
       gpuIdx,
+      nnXLen,
       maxBatchSize,
       inputsUseNHWC,
       hasMask,
       ctx->mode,
       model->hostData,
-      ctx->bwq.loaded ? &ctx->bwq : nullptr
+      ropePerLayer,
+      ctx->sidecar.loaded ? &ctx->sidecar : nullptr,
+      concurrentStreams > 0 ? concurrentStreams : 1
     );
 
     if(logger != nullptr) {
+      cudaDeviceProp prop{};
+      (void)cudaGetDeviceProperties(&prop, gpuIdx);
       logger->write(
-        "Blackwell SM120 engine initialized: gpu=" + Global::intToString(gpuIdx) +
+        "FastCUDA SM" + Global::intToString(prop.major) + Global::intToString(prop.minor) +
+        " engine initialized: gpu=" + Global::intToString(gpuIdx) +
+        " board=" + Global::intToString(nnXLen) + "x" + Global::intToString(nnYLen) +
         " B=" + Global::intToString(maxBatchSize) +
         " C=" + Global::intToString(model->hostData.trunkChannels) +
         " L=" + Global::intToString(model->hostData.numLayers) +
         " qkn=" + string(model->hostData.useQKNorm ? "1" : "0") +
         " mask=" + string(engine->isMasked() ? "1" : "0") +
-        " mode=" + string(bw::modeToString(engine->getMode())) +
+        " mode=" + string(fc::modeToString(engine->getMode())) +
         " attn=" + string(engine->getAttnVariantName()) +
-        " bwq=" + string(engine->usesBwqWeights() ? "gptq" : "none") +
+        " sidecar=" + string(engine->usesQuantSidecar() ? "gptq" : "none") +
         " inputsUseNHWC=" + string(inputsUseNHWC ? "true" : "false")
       );
     }
@@ -380,6 +404,8 @@ struct InputBuffers {
 
   float* userInputBuffer;
   float* userInputGlobalBuffer;
+  float* outputBlob;
+  size_t outputBlobBytes;
   float* policyResults;
   float* valueResults;
   float* scoreValueResults;
@@ -406,20 +432,29 @@ struct InputBuffers {
 
     userInputBuffer = nullptr;
     userInputGlobalBuffer = nullptr;
+    outputBlob = nullptr;
+    outputBlobBytes = 0;
     policyResults = nullptr;
     valueResults = nullptr;
     scoreValueResults = nullptr;
     ownershipResults = nullptr;
 
     try {
-      pinnedPtrs.reserve(6);
-      pageablePtrs.reserve(6);
+      pinnedPtrs.reserve(4);
+      pageablePtrs.reserve(4);
       userInputBuffer       = mallocPinned(singleInputElts * (size_t)maxBatchSize);
       userInputGlobalBuffer = mallocPinned(singleInputGlobalElts * (size_t)maxBatchSize);
-      policyResults         = mallocPinned(singlePolicyResultElts * (size_t)maxBatchSize);
-      valueResults          = mallocPinned(singleValueResultElts * (size_t)maxBatchSize);
-      scoreValueResults     = mallocPinned(singleScoreValueResultElts * (size_t)maxBatchSize);
-      ownershipResults      = mallocPinned(singleOwnershipResultElts * (size_t)maxBatchSize);
+      const size_t polElts  = singlePolicyResultElts * (size_t)maxBatchSize;
+      const size_t valElts  = singleValueResultElts * (size_t)maxBatchSize;
+      const size_t svElts   = singleScoreValueResultElts * (size_t)maxBatchSize;
+      const size_t ownElts  = singleOwnershipResultElts * (size_t)maxBatchSize;
+      const size_t totElts  = polElts + valElts + svElts + ownElts;
+      outputBlobBytes       = totElts * sizeof(float);
+      outputBlob            = mallocPinned(totElts);
+      policyResults         = outputBlob;
+      valueResults          = policyResults + polElts;
+      scoreValueResults     = valueResults + valElts;
+      ownershipResults      = scoreValueResults + svElts;
     } catch(...) {
       freeBuffers();
       throw;
@@ -435,7 +470,7 @@ struct InputBuffers {
     (void)cudaGetLastError();
     buf = std::malloc(numFloats * sizeof(float));
     if(buf == nullptr)
-      throw StringError("Blackwell InputBuffers: out of host memory");
+      throw StringError("FastCUDA InputBuffers: out of host memory");
     pageablePtrs.push_back(buf);
     return static_cast<float*>(buf);
   }
@@ -469,7 +504,7 @@ void NeuralNet::printDevices() {
   for(int i = 0; i < numDevices; i++) {
     cudaDeviceProp prop;
     cudaGetDeviceProperties(&prop, i);
-    cout << "Found Blackwell CUDA device " << i << ": " << prop.name
+    cout << "Found FastCUDA device " << i << ": " << prop.name
          << " (SM " << prop.major << "." << prop.minor << ")" << endl;
   }
 }
@@ -501,8 +536,8 @@ ComputeHandle* NeuralNet::createComputeHandle(
   int maxBatchSize, bool requireExactNNLen, bool inputsUseNHWC,
   int gpuIdxForThisThread, int serverThreadIdx, int backendNumThreads
 ) {
-  (void)serverThreadIdx; (void)backendNumThreads;
-  return new ComputeHandle(context, loadedModel, logger, maxBatchSize, requireExactNNLen, inputsUseNHWC, gpuIdxForThisThread);
+  (void)serverThreadIdx;
+  return new ComputeHandle(context, loadedModel, logger, maxBatchSize, requireExactNNLen, inputsUseNHWC, gpuIdxForThisThread, backendNumThreads);
 }
 void NeuralNet::freeComputeHandle(ComputeHandle* computeHandle) { delete computeHandle; }
 bool NeuralNet::isUsingFP16(const ComputeHandle* computeHandle) { (void)computeHandle; return true; }
@@ -527,6 +562,210 @@ void NeuralNet::getRawNNGateOutputs(const InputBuffers* inputBuffers, RawNNGateO
 }
 #endif
 
+namespace {
+
+// Fast bit-exact sequential-write + runtime-dispatched AVX-512/AVX2 symmetry copy
+// (DDIO/L3-cache friendly WB writes to pinned staging buffer, zero changes to shared nninputs.cpp).
+struct Cell22 { float v[22]; };
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+__attribute__((target("avx512f")))
+static inline void copyCell22Avx512(float* __restrict__ d, const float* __restrict__ s) {
+  __m512 a = _mm512_loadu_ps(s);
+  __m128 b = _mm_loadu_ps(s + 16);
+  uint64_t c;
+  std::memcpy(&c, s + 20, 8);
+  _mm512_storeu_ps(d, a);
+  _mm_storeu_ps(d + 16, b);
+  std::memcpy(d + 20, &c, 8);
+}
+
+__attribute__((target("avx2")))
+static inline void copyCell22Avx2(float* __restrict__ d, const float* __restrict__ s) {
+  __m256 a = _mm256_loadu_ps(s);
+  __m256 b = _mm256_loadu_ps(s + 8);
+  __m128 c = _mm_loadu_ps(s + 16);
+  uint64_t e;
+  std::memcpy(&e, s + 20, 8);
+  _mm256_storeu_ps(d, a);
+  _mm256_storeu_ps(d + 8, b);
+  _mm_storeu_ps(d + 16, c);
+  std::memcpy(d + 20, &e, 8);
+}
+
+__attribute__((target("avx512f")))
+static void copySpatialNHWC22Avx512(const float* __restrict__ src, float* __restrict__ dst, int N, int sym) {
+  const bool tr = (sym & 0x4) != 0;
+  bool fx = (sym & 0x2) != 0;
+  bool fy = (sym & 0x1) != 0;
+  if(tr) std::swap(fx, fy);
+  const int rowF = N * 22;
+  if(!tr && !fx && fy) {
+    for(int dh = 0; dh < N; dh++)
+      std::memcpy(dst + (size_t)dh * (size_t)rowF, src + (size_t)(N - 1 - dh) * (size_t)rowF, (size_t)rowF * sizeof(float));
+    return;
+  }
+  if(!tr) {
+    for(int dh = 0; dh < N; dh++) {
+      const int sh = fy ? (N - 1 - dh) : dh;
+      const float* sr = src + (size_t)sh * (size_t)rowF;
+      float* dr = dst + (size_t)dh * (size_t)rowF;
+      for(int dw = 0; dw < N; dw++) copyCell22Avx512(dr + dw * 22, sr + (N - 1 - dw) * 22);
+    }
+  } else {
+    for(int dh = 0; dh < N; dh++) {
+      const int sw = fy ? (N - 1 - dh) : dh;
+      float* dr = dst + (size_t)dh * (size_t)rowF;
+      if(!fx) {
+        for(int dw = 0; dw < N; dw++) {
+          if(dw + 2 < N) _mm_prefetch(reinterpret_cast<const char*>(src + (size_t)((dw + 2) * N + sw) * 22), _MM_HINT_T0);
+          copyCell22Avx512(dr + dw * 22, src + (size_t)(dw * N + sw) * 22);
+        }
+      } else {
+        for(int dw = 0; dw < N; dw++) {
+          if(dw + 2 < N) _mm_prefetch(reinterpret_cast<const char*>(src + (size_t)((N - 3 - dw) * N + sw) * 22), _MM_HINT_T0);
+          copyCell22Avx512(dr + dw * 22, src + (size_t)((N - 1 - dw) * N + sw) * 22);
+        }
+      }
+    }
+  }
+}
+
+__attribute__((target("avx2")))
+static void copySpatialNHWC22Avx2(const float* __restrict__ src, float* __restrict__ dst, int N, int sym) {
+  const bool tr = (sym & 0x4) != 0;
+  bool fx = (sym & 0x2) != 0;
+  bool fy = (sym & 0x1) != 0;
+  if(tr) std::swap(fx, fy);
+  const int rowF = N * 22;
+  if(!tr && !fx && fy) {
+    for(int dh = 0; dh < N; dh++)
+      std::memcpy(dst + (size_t)dh * (size_t)rowF, src + (size_t)(N - 1 - dh) * (size_t)rowF, (size_t)rowF * sizeof(float));
+    return;
+  }
+  if(!tr) {
+    for(int dh = 0; dh < N; dh++) {
+      const int sh = fy ? (N - 1 - dh) : dh;
+      const float* sr = src + (size_t)sh * (size_t)rowF;
+      float* dr = dst + (size_t)dh * (size_t)rowF;
+      for(int dw = 0; dw < N; dw++) copyCell22Avx2(dr + dw * 22, sr + (N - 1 - dw) * 22);
+    }
+  } else {
+    for(int dh = 0; dh < N; dh++) {
+      const int sw = fy ? (N - 1 - dh) : dh;
+      float* dr = dst + (size_t)dh * (size_t)rowF;
+      if(!fx) {
+        for(int dw = 0; dw < N; dw++) {
+          if(dw + 2 < N) _mm_prefetch(reinterpret_cast<const char*>(src + (size_t)((dw + 2) * N + sw) * 22), _MM_HINT_T0);
+          copyCell22Avx2(dr + dw * 22, src + (size_t)(dw * N + sw) * 22);
+        }
+      } else {
+        for(int dw = 0; dw < N; dw++) {
+          if(dw + 2 < N) _mm_prefetch(reinterpret_cast<const char*>(src + (size_t)((N - 3 - dw) * N + sw) * 22), _MM_HINT_T0);
+          copyCell22Avx2(dr + dw * 22, src + (size_t)((N - 1 - dw) * N + sw) * 22);
+        }
+      }
+    }
+  }
+}
+#endif
+
+static inline void copySpatialInputFast(
+  const float* src, float* dst, int hSize, int wSize, int cSize, bool useNHWC, int symmetry
+) {
+  if(symmetry == 0) {
+    std::memcpy(dst, src, (size_t)hSize * (size_t)wSize * (size_t)cSize * sizeof(float));
+    return;
+  }
+  if(!useNHWC) {
+    SymmetryHelpers::copyInputsWithSymmetry(src, dst, 1, hSize, wSize, cSize, false, symmetry);
+    return;
+  }
+  if(cSize == 22 && hSize == wSize) {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    static const int kSimdLevel = []() {
+      __builtin_cpu_init();
+      if(__builtin_cpu_supports("avx512f")) return 2;
+      if(__builtin_cpu_supports("avx2"))    return 1;
+      return 0;
+    }();
+    if(kSimdLevel == 2) { copySpatialNHWC22Avx512(src, dst, hSize, symmetry); return; }
+    if(kSimdLevel == 1) { copySpatialNHWC22Avx2  (src, dst, hSize, symmetry); return; }
+#endif
+    const int N = hSize;
+    const Cell22* __restrict__ sc = reinterpret_cast<const Cell22*>(src);
+    Cell22* __restrict__ dc = reinterpret_cast<Cell22*>(dst);
+    const bool tr = (symmetry & 0x4) != 0;
+    bool fx = (symmetry & 0x2) != 0;
+    bool fy = (symmetry & 0x1) != 0;
+    if(tr) std::swap(fx, fy);
+    if(!tr && !fx && fy) {
+      for(int dh = 0; dh < N; dh++)
+        std::memcpy(dc + (size_t)dh * (size_t)N, sc + (size_t)(N - 1 - dh) * (size_t)N, (size_t)N * sizeof(Cell22));
+      return;
+    }
+    if(!tr) {
+      for(int dh = 0; dh < N; dh++) {
+        const int sh = fy ? (N - 1 - dh) : dh;
+        const Cell22* sr = sc + (size_t)sh * (size_t)N;
+        Cell22* dr = dc + (size_t)dh * (size_t)N;
+        for(int dw = 0; dw < N; dw++) dr[dw] = sr[N - 1 - dw];
+      }
+    } else {
+      for(int dh = 0; dh < N; dh++) {
+        const int sw = fy ? (N - 1 - dh) : dh;
+        Cell22* dr = dc + (size_t)dh * (size_t)N;
+        if(!fx) { for(int dw = 0; dw < N; dw++) dr[dw] = sc[(size_t)dw * (size_t)N + (size_t)sw]; }
+        else    { for(int dw = 0; dw < N; dw++) dr[dw] = sc[(size_t)(N - 1 - dw) * (size_t)N + (size_t)sw]; }
+      }
+    }
+    return;
+  }
+
+  SymmetryHelpers::copyInputsWithSymmetry(src, dst, 1, hSize, wSize, cSize, true, symmetry);
+}
+
+static inline void copyPolicyOutputFast(
+  const float* __restrict__ src, float* __restrict__ dst, int hSize, int wSize, int symmetry
+) {
+  if(symmetry == 0) {
+    std::memcpy(dst, src, (size_t)hSize * (size_t)wSize * sizeof(float));
+    return;
+  }
+  if(hSize != wSize) {
+    SymmetryHelpers::copyOutputsWithSymmetry(src, dst, 1, hSize, wSize, symmetry);
+    return;
+  }
+  const int invSym = SymmetryHelpers::invert(symmetry);
+  const int N = hSize;
+  const bool tr = (invSym & 0x4) != 0;
+  bool fx = (invSym & 0x2) != 0;
+  bool fy = (invSym & 0x1) != 0;
+  if(tr) std::swap(fx, fy);
+  if(!tr && !fx && fy) {
+    for(int dh = 0; dh < N; dh++)
+      std::memcpy(dst + (size_t)dh * (size_t)N, src + (size_t)(N - 1 - dh) * (size_t)N, (size_t)N * sizeof(float));
+    return;
+  }
+  if(!tr) {
+    for(int dh = 0; dh < N; dh++) {
+      const int sh = fy ? (N - 1 - dh) : dh;
+      const float* sr = src + (size_t)sh * (size_t)N;
+      float* dr = dst + (size_t)dh * (size_t)N;
+      for(int dw = 0; dw < N; dw++) dr[dw] = sr[N - 1 - dw];
+    }
+  } else {
+    for(int dh = 0; dh < N; dh++) {
+      const int sw = fy ? (N - 1 - dh) : dh;
+      float* dr = dst + (size_t)dh * (size_t)N;
+      if(!fx) { for(int dw = 0; dw < N; dw++) dr[dw] = src[(size_t)dw * (size_t)N + (size_t)sw]; }
+      else    { for(int dw = 0; dw < N; dw++) dr[dw] = src[(size_t)(N - 1 - dw) * (size_t)N + (size_t)sw]; }
+    }
+  }
+}
+
+} // namespace
+
 void NeuralNet::getOutput(
   ComputeHandle* gpuHandle,
   InputBuffers* inputBuffers,
@@ -544,27 +783,139 @@ void NeuralNet::getOutput(
   const int version = desc.version;
   const int numSpatialFeatures = NNModelVersion::getNumSpatialFeatures(version);
   const int numGlobalFeatures  = NNModelVersion::getNumGlobalFeatures(version);
+  const size_t globalBytes = (size_t)numGlobalFeatures * sizeof(float);
 
-  for(int nIdx = 0; nIdx < batchSize; nIdx++) {
-    float* rowSpatialInput = inputBuffers->userInputBuffer + (inputBuffers->singleInputElts * (size_t)nIdx);
-    float* rowGlobalInput  = inputBuffers->userInputGlobalBuffer + (inputBuffers->singleInputGlobalElts * (size_t)nIdx);
-    std::copy(inputBufs[nIdx]->rowGlobal, inputBufs[nIdx]->rowGlobal + numGlobalFeatures, rowGlobalInput);
-    SymmetryHelpers::copyInputsWithSymmetry(
-      inputBufs[nIdx]->rowSpatial, rowSpatialInput,
-      1, nnYLen, nnXLen, numSpatialFeatures,
-      gpuHandle->inputsUseNHWC, inputBufs[nIdx]->symmetry
+  auto packGlobalRange = [&](int bStart, int bEnd) {
+    for(int nIdx = bStart; nIdx < bEnd; nIdx++) {
+      float* rowGlobalInput = inputBuffers->userInputGlobalBuffer + (inputBuffers->singleInputGlobalElts * (size_t)nIdx);
+      std::memcpy(rowGlobalInput, inputBufs[nIdx]->rowGlobal, globalBytes);
+    }
+  };
+  auto packSpatialRange = [&](int bStart, int bEnd) {
+    for(int nIdx = bStart; nIdx < bEnd; nIdx++) {
+      float* rowSpatialInput = inputBuffers->userInputBuffer + (inputBuffers->singleInputElts * (size_t)nIdx);
+      copySpatialInputFast(
+        inputBufs[nIdx]->rowSpatial, rowSpatialInput,
+        nnYLen, nnXLen, numSpatialFeatures,
+        gpuHandle->inputsUseNHWC, inputBufs[nIdx]->symmetry
+      );
+    }
+  };
+
+  auto unpackOutputRange = [&](int bStart, int bEnd) {
+    const int numValueChannels = desc.numValueChannels;
+    const int numScoreValueChannels = desc.numScoreValueChannels;
+    for(int row = bStart; row < bEnd; row++) {
+      NNOutput* output = outputs[(size_t)row];
+      assert(output->nnXLen == nnXLen);
+      assert(output->nnYLen == nnYLen);
+
+      const float* policySrcBuf = inputBuffers->policyResults + (size_t)row * (size_t)gpuHandle->policySize;
+      float* policyProbs = outputPolicys + (size_t)row * (size_t)NNPos::MAX_NN_POLICY_SIZE;
+      copyPolicyOutputFast(policySrcBuf, policyProbs, nnYLen, nnXLen, inputBufs[row]->symmetry);
+      policyProbs[gpuHandle->policySize - 1] = policySrcBuf[gpuHandle->policySize - 1];
+
+      output->whiteWinProb      = inputBuffers->valueResults[(size_t)row * (size_t)numValueChannels];
+      output->whiteLossProb     = inputBuffers->valueResults[(size_t)row * (size_t)numValueChannels + 1];
+      output->whiteNoResultProb = inputBuffers->valueResults[(size_t)row * (size_t)numValueChannels + 2];
+
+      if(version >= 9) {
+        output->varTimeLeft           = inputBuffers->scoreValueResults[(size_t)row * (size_t)numScoreValueChannels + 3];
+        output->shorttermWinlossError = inputBuffers->scoreValueResults[(size_t)row * (size_t)numScoreValueChannels + 4];
+      } else if(version >= 8) {
+        output->varTimeLeft           = inputBuffers->scoreValueResults[(size_t)row * (size_t)numScoreValueChannels + 3];
+        output->shorttermWinlossError = 0.0f;
+      } else {
+        output->varTimeLeft           = 0.0f;
+        output->shorttermWinlossError = 0.0f;
+      }
+    }
+  };
+
+  assert((int)outputs.size() == batchSize);
+  const int nChunks = gpuHandle->engine->getNumChunks();
+  const int microB  = gpuHandle->engine->getMicroBatchSize();
+  const bool fullBatch = (batchSize == inputBuffers->maxBatchSize &&
+                          inputBuffers->outputBlobBytes == gpuHandle->engine->getOutputBlobBytes());
+
+  bool unpacked = false;
+  if(nChunks >= 2 && fullBatch) {
+    // v6.1 Full 3-stage Chunk Pipeline: pack+H2D(c) on h2dStream + compute(c) on stream + D2H(c-1)+CPU-unpack(c-1) overlapped!
+    for(int c = 0; c < nChunks; c++) {
+      const int bOff = c * microB;
+      packGlobalRange(bOff, bOff + microB);
+      packSpatialRange(bOff, bOff + microB);
+      gpuHandle->engine->uploadChunkAsync(
+        c,
+        inputBuffers->userInputBuffer + inputBuffers->singleInputElts * (size_t)bOff,
+        inputBuffers->userInputGlobalBuffer + inputBuffers->singleInputGlobalElts * (size_t)bOff
+      );
+      gpuHandle->engine->launchChunkGraphAsync(c);
+      gpuHandle->engine->downloadChunkOutputsAsync(
+        c,
+        inputBuffers->policyResults,
+        inputBuffers->valueResults,
+        inputBuffers->scoreValueResults,
+        inputBuffers->ownershipResults
+      );
+      if(c > 0) {
+        gpuHandle->engine->waitChunkD2h(c - 1);
+        unpackOutputRange((c - 1) * microB, c * microB);
+      }
+    }
+    gpuHandle->engine->waitChunkD2h(nChunks - 1);
+    unpackOutputRange((nChunks - 1) * microB, batchSize);
+    unpacked = true;
+  } else if(batchSize >= 16) {
+    // v6.1 Single global DMA + lab_v73-tuned adaptive 2/4-slice spatial H2D overlap + 1-shot contiguous D2H!
+    packGlobalRange(0, batchSize);
+    gpuHandle->engine->uploadGlobalAsync(batchSize, inputBuffers->userInputGlobalBuffer);
+    const int nSlices = ((nnXLen == 15 && batchSize >= 28) || (nnXLen == 19 && batchSize >= 48)) ? 4 : 2;
+    for(int sl = 0; sl < nSlices; sl++) {
+      const int b0 = (sl * batchSize) / nSlices;
+      const int b1 = ((sl + 1) * batchSize) / nSlices;
+      if(b1 <= b0) continue;
+      packSpatialRange(b0, b1);
+      gpuHandle->engine->uploadSpatialSliceAsync(
+        b0, b1 - b0,
+        inputBuffers->userInputBuffer + inputBuffers->singleInputElts * (size_t)b0
+      );
+    }
+    gpuHandle->engine->launchGraphAsync();
+    if(fullBatch) {
+      gpuHandle->engine->downloadOutputsBlobAsync(inputBuffers->outputBlob, inputBuffers->outputBlobBytes);
+    } else {
+      gpuHandle->engine->downloadOutputsAsync(
+        batchSize,
+        inputBuffers->policyResults,
+        inputBuffers->valueResults,
+        inputBuffers->scoreValueResults,
+        inputBuffers->ownershipResults
+      );
+    }
+    gpuHandle->engine->synchronizeStream();
+  } else {
+    packGlobalRange(0, batchSize);
+    packSpatialRange(0, batchSize);
+    gpuHandle->engine->uploadInputsAsync(
+      batchSize,
+      inputBuffers->userInputBuffer,
+      inputBuffers->userInputGlobalBuffer
     );
+    gpuHandle->engine->launchGraphAsync();
+    if(fullBatch) {
+      gpuHandle->engine->downloadOutputsBlobAsync(inputBuffers->outputBlob, inputBuffers->outputBlobBytes);
+    } else {
+      gpuHandle->engine->downloadOutputsAsync(
+        batchSize,
+        inputBuffers->policyResults,
+        inputBuffers->valueResults,
+        inputBuffers->scoreValueResults,
+        inputBuffers->ownershipResults
+      );
+    }
+    gpuHandle->engine->synchronizeStream();
   }
-
-  gpuHandle->engine->runFullIO(
-    batchSize,
-    inputBuffers->userInputBuffer,
-    inputBuffers->userInputGlobalBuffer,
-    inputBuffers->policyResults,
-    inputBuffers->valueResults,
-    inputBuffers->scoreValueResults,
-    inputBuffers->ownershipResults
-  );
 
 #ifdef KATAGO_BUILD_BENCHMARKNN
   gpuHandle->invocationSerial += 1;
@@ -572,87 +923,59 @@ void NeuralNet::getOutput(
   gpuHandle->lastBatchSize = batchSize;
 #endif
 
-  assert((int)outputs.size() == batchSize);
-  for(int row = 0; row < batchSize; row++) {
-    NNOutput* output = outputs[(size_t)row];
-    assert(output->nnXLen == nnXLen);
-    assert(output->nnYLen == nnYLen);
-
-    const float* policySrcBuf = inputBuffers->policyResults + (size_t)row * (size_t)gpuHandle->policySize;
-    float* policyProbs = outputPolicys + (size_t)row * (size_t)NNPos::MAX_NN_POLICY_SIZE;
-    SymmetryHelpers::copyOutputsWithSymmetry(policySrcBuf, policyProbs, 1, nnYLen, nnXLen, inputBufs[row]->symmetry);
-    policyProbs[gpuHandle->policySize - 1] = policySrcBuf[gpuHandle->policySize - 1];
-
-    const int numValueChannels = desc.numValueChannels;
-    output->whiteWinProb      = inputBuffers->valueResults[(size_t)row * (size_t)numValueChannels];
-    output->whiteLossProb     = inputBuffers->valueResults[(size_t)row * (size_t)numValueChannels + 1];
-    output->whiteNoResultProb = inputBuffers->valueResults[(size_t)row * (size_t)numValueChannels + 2];
-
-    if(version >= 9) {
-      const int numScoreValueChannels = desc.numScoreValueChannels;
-      output->varTimeLeft           = inputBuffers->scoreValueResults[(size_t)row * (size_t)numScoreValueChannels + 3];
-      output->shorttermWinlossError = inputBuffers->scoreValueResults[(size_t)row * (size_t)numScoreValueChannels + 4];
-    } else if(version >= 8) {
-      const int numScoreValueChannels = desc.numScoreValueChannels;
-      output->varTimeLeft           = inputBuffers->scoreValueResults[(size_t)row * (size_t)numScoreValueChannels + 3];
-      output->shorttermWinlossError = 0.0f;
-    } else {
-      output->varTimeLeft           = 0.0f;
-      output->shorttermWinlossError = 0.0f;
-    }
-  }
+  if(!unpacked) unpackOutputRange(0, batchSize);
 }
 
 #ifdef KATAGO_BUILD_BENCHMARKNN
 
 namespace {
 
-void bwHashMixByte(uint64_t& hash, uint8_t value) {
+void fcHashMixByte(uint64_t& hash, uint8_t value) {
   hash ^= value;
   hash *= UINT64_C(1099511628211);
 }
 
-void bwHashMixUint64(uint64_t& hash, uint64_t value) {
+void fcHashMixUint64(uint64_t& hash, uint64_t value) {
   for(int shift = 0; shift < 64; shift += 8)
-    bwHashMixByte(hash, (uint8_t)(value >> shift));
+    fcHashMixByte(hash, (uint8_t)(value >> shift));
 }
 
-void bwHashMixFloat(uint64_t& hash, float value) {
+void fcHashMixFloat(uint64_t& hash, float value) {
   uint32_t bits = 0;
   std::memcpy(&bits, &value, sizeof(bits));
   for(int shift = 0; shift < 32; shift += 8)
-    bwHashMixByte(hash, (uint8_t)(bits >> shift));
+    fcHashMixByte(hash, (uint8_t)(bits >> shift));
 }
 
-uint64_t bwHashInputRow(const InputBuffers* buffers, int row) {
+uint64_t fcHashInputRow(const InputBuffers* buffers, int row) {
   uint64_t hash = UINT64_C(1469598103934665603);
   const float* spatial = buffers->userInputBuffer + buffers->singleInputElts * (size_t)row;
   const float* global  = buffers->userInputGlobalBuffer + buffers->singleInputGlobalElts * (size_t)row;
   for(size_t i = 0; i < buffers->singleInputElts; i++) {
     if(!std::isfinite(spatial[i]))
       throw StringError("benchmarknn: packed spatial input is non-finite");
-    bwHashMixFloat(hash, spatial[i]);
+    fcHashMixFloat(hash, spatial[i]);
   }
   for(size_t i = 0; i < buffers->singleInputGlobalElts; i++) {
     if(!std::isfinite(global[i]))
       throw StringError("benchmarknn: packed global input is non-finite");
-    bwHashMixFloat(hash, global[i]);
+    fcHashMixFloat(hash, global[i]);
   }
   return hash;
 }
 
-void bwHashRawOutputSpan(
+void fcHashRawOutputSpan(
   uint64_t category, const float* values, uint64_t count,
   NeuralNet::BenchmarkRawIOProof& proof, bool& sawFirst, uint32_t& firstBits
 ) {
-  bwHashMixUint64(proof.outputChecksum, category);
-  bwHashMixUint64(proof.outputChecksum, count);
+  fcHashMixUint64(proof.outputChecksum, category);
+  fcHashMixUint64(proof.outputChecksum, count);
   for(uint64_t i = 0; i < count; i++) {
     const float value = values[i];
     uint32_t bits = 0;
     std::memcpy(&bits, &value, sizeof(bits));
-    bwHashMixUint64(proof.outputChecksum, i);
-    bwHashMixFloat(proof.outputChecksum, value);
+    fcHashMixUint64(proof.outputChecksum, i);
+    fcHashMixFloat(proof.outputChecksum, value);
     proof.outputsFinite  = proof.outputsFinite && std::isfinite(value);
     proof.outputsNonzero = proof.outputsNonzero || value != 0.0f;
     if(!sawFirst) { firstBits = bits; sawFirst = true; }
@@ -660,25 +983,25 @@ void bwHashRawOutputSpan(
   }
 }
 
-void bwHashOutputRowSpan(uint64_t& hash, uint64_t category, const float* values, size_t count) {
-  bwHashMixUint64(hash, category);
-  bwHashMixUint64(hash, (uint64_t)count);
+void fcHashOutputRowSpan(uint64_t& hash, uint64_t category, const float* values, size_t count) {
+  fcHashMixUint64(hash, category);
+  fcHashMixUint64(hash, (uint64_t)count);
   for(size_t i = 0; i < count; i++) {
-    bwHashMixUint64(hash, (uint64_t)i);
-    bwHashMixFloat(hash, values[i]);
+    fcHashMixUint64(hash, (uint64_t)i);
+    fcHashMixFloat(hash, values[i]);
   }
 }
 
-uint64_t bwHashOutputRow(const InputBuffers* buffers, int row) {
+uint64_t fcHashOutputRow(const InputBuffers* buffers, int row) {
   uint64_t hash = UINT64_C(1469598103934665603);
-  bwHashOutputRowSpan(hash, UINT64_C(1), buffers->policyResults + buffers->singlePolicyResultElts * (size_t)row, buffers->singlePolicyResultElts);
-  bwHashOutputRowSpan(hash, UINT64_C(2), buffers->valueResults + buffers->singleValueResultElts * (size_t)row, buffers->singleValueResultElts);
-  bwHashOutputRowSpan(hash, UINT64_C(3), buffers->scoreValueResults + buffers->singleScoreValueResultElts * (size_t)row, buffers->singleScoreValueResultElts);
-  bwHashOutputRowSpan(hash, UINT64_C(4), buffers->ownershipResults + buffers->singleOwnershipResultElts * (size_t)row, buffers->singleOwnershipResultElts);
+  fcHashOutputRowSpan(hash, UINT64_C(1), buffers->policyResults + buffers->singlePolicyResultElts * (size_t)row, buffers->singlePolicyResultElts);
+  fcHashOutputRowSpan(hash, UINT64_C(2), buffers->valueResults + buffers->singleValueResultElts * (size_t)row, buffers->singleValueResultElts);
+  fcHashOutputRowSpan(hash, UINT64_C(3), buffers->scoreValueResults + buffers->singleScoreValueResultElts * (size_t)row, buffers->singleScoreValueResultElts);
+  fcHashOutputRowSpan(hash, UINT64_C(4), buffers->ownershipResults + buffers->singleOwnershipResultElts * (size_t)row, buffers->singleOwnershipResultElts);
   return hash;
 }
 
-NeuralNet::BenchmarkRawIOProof makeBwRawIOProof(
+NeuralNet::BenchmarkRawIOProof makeFcRawIOProof(
   const ComputeHandle* gpuHandle, const InputBuffers* buffers, int batchSize, int laneIdx
 ) {
   if(gpuHandle == nullptr || buffers == nullptr)
@@ -694,18 +1017,18 @@ NeuralNet::BenchmarkRawIOProof makeBwRawIOProof(
   proof.inputContentChecksum = UINT64_C(1469598103934665603);
   proof.outputChecksum = UINT64_C(1469598103934665603);
   proof.outputsFinite = true;
-  bwHashMixUint64(proof.outputChecksum, (uint64_t)laneIdx);
-  bwHashMixUint64(proof.outputChecksum, (uint64_t)batchSize);
+  fcHashMixUint64(proof.outputChecksum, (uint64_t)laneIdx);
+  fcHashMixUint64(proof.outputChecksum, (uint64_t)batchSize);
 
   set<uint64_t> distinctInputRows;
   for(int row = 0; row < batchSize; row++) {
-    const uint64_t rowHash = bwHashInputRow(buffers, row);
+    const uint64_t rowHash = fcHashInputRow(buffers, row);
     distinctInputRows.insert(rowHash);
-    bwHashMixUint64(proof.inputChecksum, (uint64_t)laneIdx);
-    bwHashMixUint64(proof.inputChecksum, (uint64_t)row);
-    bwHashMixUint64(proof.inputChecksum, rowHash);
-    bwHashMixUint64(proof.inputContentChecksum, (uint64_t)row);
-    bwHashMixUint64(proof.inputContentChecksum, rowHash);
+    fcHashMixUint64(proof.inputChecksum, (uint64_t)laneIdx);
+    fcHashMixUint64(proof.inputChecksum, (uint64_t)row);
+    fcHashMixUint64(proof.inputChecksum, rowHash);
+    fcHashMixUint64(proof.inputContentChecksum, (uint64_t)row);
+    fcHashMixUint64(proof.inputContentChecksum, rowHash);
     proof.inputRowsHashed += 1;
   }
   proof.uniqueInputRows = (int)distinctInputRows.size();
@@ -720,14 +1043,14 @@ NeuralNet::BenchmarkRawIOProof makeBwRawIOProof(
 
   bool sawFirst = false;
   uint32_t firstBits = 0;
-  bwHashRawOutputSpan(UINT64_C(1), buffers->policyResults, proof.policyFloatsHashed, proof, sawFirst, firstBits);
-  bwHashRawOutputSpan(UINT64_C(2), buffers->valueResults, proof.valueFloatsHashed, proof, sawFirst, firstBits);
-  bwHashRawOutputSpan(UINT64_C(3), buffers->scoreValueResults, proof.scoreValueFloatsHashed, proof, sawFirst, firstBits);
-  bwHashRawOutputSpan(UINT64_C(4), buffers->ownershipResults, proof.ownershipFloatsHashed, proof, sawFirst, firstBits);
+  fcHashRawOutputSpan(UINT64_C(1), buffers->policyResults, proof.policyFloatsHashed, proof, sawFirst, firstBits);
+  fcHashRawOutputSpan(UINT64_C(2), buffers->valueResults, proof.valueFloatsHashed, proof, sawFirst, firstBits);
+  fcHashRawOutputSpan(UINT64_C(3), buffers->scoreValueResults, proof.scoreValueFloatsHashed, proof, sawFirst, firstBits);
+  fcHashRawOutputSpan(UINT64_C(4), buffers->ownershipResults, proof.ownershipFloatsHashed, proof, sawFirst, firstBits);
 
   set<uint64_t> distinctOutputRows;
   for(int row = 0; row < batchSize; row++) {
-    distinctOutputRows.insert(bwHashOutputRow(buffers, row));
+    distinctOutputRows.insert(fcHashOutputRow(buffers, row));
     proof.outputRowsHashed += 1;
   }
   proof.uniqueOutputRows = (int)distinctOutputRows.size();
@@ -797,7 +1120,7 @@ bool NeuralNet::getBenchmarkRawIOProof(
   const ComputeHandle* gpuHandle, const InputBuffers* buffers,
   int batchSize, int laneIdx, BenchmarkRawIOProof& proof
 ) {
-  proof = makeBwRawIOProof(gpuHandle, buffers, batchSize, laneIdx);
+  proof = makeFcRawIOProof(gpuHandle, buffers, batchSize, laneIdx);
   return true;
 }
 
@@ -835,7 +1158,7 @@ bool NeuralNet::benchmarkDeviceOnlyOutput(
     );
   }
 
-  bwCudaErr("setDevice", cudaSetDevice(gpuHandle->gpuIdx));
+  fcCudaErr("setDevice", cudaSetDevice(gpuHandle->gpuIdx));
   cudaStream_t stream = gpuHandle->engine->getStream();
 
   gpuHandle->engine->uploadInputsAsync(batchSize, inputBuffers->userInputBuffer, inputBuffers->userInputGlobalBuffer);
@@ -854,15 +1177,15 @@ bool NeuralNet::benchmarkDeviceOnlyOutput(
   vector<cudaEvent_t> endEvents((size_t)numIterations, nullptr);
   try {
     for(int i = 0; i < numIterations; i++) {
-      bwCudaErr("eventCreateStart", cudaEventCreateWithFlags(&startEvents[(size_t)i], cudaEventDefault));
-      bwCudaErr("eventCreateEnd",   cudaEventCreateWithFlags(&endEvents[(size_t)i],   cudaEventDefault));
+      fcCudaErr("eventCreateStart", cudaEventCreateWithFlags(&startEvents[(size_t)i], cudaEventDefault));
+      fcCudaErr("eventCreateEnd",   cudaEventCreateWithFlags(&endEvents[(size_t)i],   cudaEventDefault));
     }
 
     if(beforeTimedLoop) beforeTimedLoop();
     for(int i = 0; i < numIterations; i++) {
-      bwCudaErr("eventRecordStart", cudaEventRecord(startEvents[(size_t)i], stream));
+      fcCudaErr("eventRecordStart", cudaEventRecord(startEvents[(size_t)i], stream));
       gpuHandle->engine->launchGraphAsync();
-      bwCudaErr("eventRecordEnd",   cudaEventRecord(endEvents[(size_t)i], stream));
+      fcCudaErr("eventRecordEnd",   cudaEventRecord(endEvents[(size_t)i], stream));
     }
     gpuHandle->engine->synchronizeStream();
     if(afterTimedLoop) afterTimedLoop();
@@ -876,7 +1199,7 @@ bool NeuralNet::benchmarkDeviceOnlyOutput(
     );
     gpuHandle->engine->synchronizeStream();
 
-    proof = makeBwRawIOProof(gpuHandle, inputBuffers, batchSize, laneIdx);
+    proof = makeFcRawIOProof(gpuHandle, inputBuffers, batchSize, laneIdx);
     gpuHandle->invocationSerial += 1;
     gpuHandle->hasSuccessfulInvocation = true;
     gpuHandle->lastBatchSize = batchSize;
@@ -884,7 +1207,7 @@ bool NeuralNet::benchmarkDeviceOnlyOutput(
     iterationSeconds.reserve((size_t)numIterations);
     for(int i = 0; i < numIterations; i++) {
       float milliseconds = 0.0f;
-      bwCudaErr("eventElapsed", cudaEventElapsedTime(&milliseconds, startEvents[(size_t)i], endEvents[(size_t)i]));
+      fcCudaErr("eventElapsed", cudaEventElapsedTime(&milliseconds, startEvents[(size_t)i], endEvents[(size_t)i]));
       const double seconds = (double)milliseconds / 1000.0;
       if(!(seconds > 0.0) || !std::isfinite(seconds))
         throw StringError("benchmarkDeviceOnlyOutput: invalid CUDA event interval");
@@ -926,4 +1249,4 @@ bool NeuralNet::testEvaluateGlobalPoolingResidualBlock(
   const vector<float>& maskBuffer, vector<float>& outputBuffer
 ) { (void)desc; (void)batchSize; (void)nnXLen; (void)nnYLen; (void)useFP16; (void)useNHWC; (void)inputBuffer; (void)maskBuffer; (void)outputBuffer; return false; }
 
-#endif // USE_BLACKWELL_BACKEND
+#endif // USE_FASTCUDA_BACKEND

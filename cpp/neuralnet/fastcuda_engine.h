@@ -1,5 +1,5 @@
-#ifndef NEURALNET_BLACKWELL_ENGINE_H_
-#define NEURALNET_BLACKWELL_ENGINE_H_
+#ifndef NEURALNET_FASTCUDA_ENGINE_H_
+#define NEURALNET_FASTCUDA_ENGINE_H_
 
 #include <cstddef>
 #include <cstdint>
@@ -9,9 +9,9 @@
 struct CUstream_st;
 typedef struct CUstream_st* cudaStream_t;
 
-namespace bw {
+namespace fc {
 
-enum class BlackwellMode {
+enum class FastCudaMode {
   AUTO = -1,                // Unified zero-calib PERFECT (<= 0.005) default: perf_int8_mx8 across all models (C=256 & C=384)
   MXFP8 = 0,                // Zero-calib all-MXFP8 + FP16 MegaAttn-V3
   PERF_DN_NVFP4 = 1,        // 36L DOWN GPTQ-NVFP4 + MXFP8 + FP16 MegaAttn-V3 (C384)
@@ -23,12 +23,15 @@ enum class BlackwellMode {
   PERF_INT8_MX8 = 7,        // Zero-calib Fused INT8 (QKV + Dual-FFN) + MXFP8 (OUT + DN) + FP16 Attn (unified PERFECT default!)
   PERF_INT8_MX8_FP8A = 8,   // Same as PERF_INT8_MX8 + FP8 MegaAttn-V3
   MXFP8_FP8A = 9,           // Zero-calib all-MXFP8 + FP8 MegaAttn-V3
+  PERF_INT8_DN4 = 10,       // Zero-calib Fused INT8 (QKV + Dual-FFN->NVFP4) + MXFP8/INT8 OUT + RTN NVFP4 DOWN + FP16 Attn
+  PERF_INT8_NV4 = 11,       // Zero-calib Fused INT8 QKV + Hybrid OUT + RTN NVFP4 Dual-FFN V2 + RTN NVFP4/MXFP8 DOWN + FP16 Attn
+  PERF_NV4_ALL = 12,        // Zero-calib RHT16 NVFP4 QKV (edge INT8) + Hybrid OUT + RTN NVFP4 Dual-FFN V2 + RTN NVFP4 DOWN + FP16 Attn
 };
 
-const char* modeToString(BlackwellMode mode);
-BlackwellMode parseModeString(const std::string& s, bool& ok);
+const char* modeToString(FastCudaMode mode);
+FastCudaMode parseModeString(const std::string& s, bool& ok);
 
-struct BwqLayerData {
+struct QuantSidecarLayer {
   float g_ug = 0.0f;
   float g_dn = 0.0f;
   std::vector<uint8_t> w_ug;
@@ -37,16 +40,16 @@ struct BwqLayerData {
   std::vector<uint8_t> s_dn;
 };
 
-struct BwqFileData {
+struct QuantSidecarData {
   bool loaded = false;
   std::string path;
   uint32_t numLayers = 0;
   uint32_t trunkChannels = 0;
   uint32_t ffnChannels = 0;
-  std::vector<BwqLayerData> layers;
+  std::vector<QuantSidecarLayer> layers;
 };
 
-bool loadBwqFile(const std::string& path, BwqFileData& out, std::string& errMsg);
+bool loadQuantSidecar(const std::string& path, QuantSidecarData& out, std::string& errMsg);
 
 struct HostLayerDesc {
   std::vector<float> norm1Gamma; // [C]
@@ -59,9 +62,6 @@ struct HostLayerDesc {
   std::vector<float> norm2Gamma; // [C]
   float norm2Eps = 1e-6f;
 
-  // Learned 2D RoPE cos/sin interleaved as [row=225][h=H][p=16][2] (cos, sin)
-  std::vector<float> ropeCosSin; // 225 * H * 16 * 2
-
   // Row-major [outC, inC] FP32 weights (already transposed from KataGo's [inC, outC])
   std::vector<float> wQkv;   // [3*C, C]
   std::vector<float> wOut;   // [C, C]
@@ -71,8 +71,6 @@ struct HostLayerDesc {
 };
 
 struct HostModelData {
-  int nnXLen = 15;
-  int nnYLen = 15;
   int numInputChannels = 22;
   int numGlobalChannels = 39;
   int trunkChannels = 384;   // Supported: 256 or 384
@@ -127,24 +125,27 @@ struct HostModelData {
   std::vector<float> bSV3;   // [numScoreValue]
 };
 
-struct BlackwellFullEngineImpl;
+struct FastCudaFullEngineImpl;
 
-class BlackwellFullEngine {
+class FastCudaFullEngine {
  public:
-  BlackwellFullEngine();
-  ~BlackwellFullEngine();
+  FastCudaFullEngine();
+  ~FastCudaFullEngine();
 
-  BlackwellFullEngine(const BlackwellFullEngine&) = delete;
-  BlackwellFullEngine& operator=(const BlackwellFullEngine&) = delete;
+  FastCudaFullEngine(const FastCudaFullEngine&) = delete;
+  FastCudaFullEngine& operator=(const FastCudaFullEngine&) = delete;
 
   void init(
     int gpuIdx,
+    int boardLen,
     int batchSize,
     bool inputsUseNHWC,
     bool hasMask,
-    BlackwellMode mode,
+    FastCudaMode mode,
     const HostModelData& model,
-    const BwqFileData* bwq
+    const std::vector<std::vector<float>>& ropeCosSinPerLayer,
+    const QuantSidecarData* sidecar,
+    int concurrentStreams = 1
   );
 
   void runFullIO(
@@ -163,6 +164,25 @@ class BlackwellFullEngine {
     const float* hostGlobal
   );
 
+  void uploadInputsSliceAsync(
+    int bOff,
+    int bCount,
+    const float* hostSpatialSlice,
+    const float* hostGlobalSlice
+  );
+
+  void uploadGlobalAsync(int actualBatchSize, const float* hostGlobal);
+  void uploadSpatialSliceAsync(int bOff, int bCount, const float* hostSpatialSlice);
+  void uploadChunkAsync(int chunkIdx, const float* hostSpatialChunk, const float* hostGlobalChunk);
+  void launchChunkGraphAsync(int chunkIdx);
+  void downloadChunkOutputsAsync(
+    int chunkIdx,
+    float* hostPolicy,
+    float* hostValue,
+    float* hostScoreValue,
+    float* hostOwnership
+  );
+  void waitChunkD2h(int chunkIdx);
   void launchGraphAsync();
   void poisonDeviceOutputsAsync(int actualBatchSize);
 
@@ -174,19 +194,24 @@ class BlackwellFullEngine {
     float* hostOwnership
   );
 
+  void downloadOutputsBlobAsync(float* hostOutBlob, size_t totalBytes);
+
   void synchronizeStream();
   cudaStream_t getStream() const;
   int getMaxBatchSize() const;
+  int getNumChunks() const;
+  int getMicroBatchSize() const;
+  size_t getOutputBlobBytes() const;
   int getAttnVariant() const;
   const char* getAttnVariantName() const;
-  BlackwellMode getMode() const;
-  bool usesBwqWeights() const;
+  FastCudaMode getMode() const;
+  bool usesQuantSidecar() const;
   bool isMasked() const;
 
  private:
-  BlackwellFullEngineImpl* impl;
+  FastCudaFullEngineImpl* impl;
 };
 
-} // namespace bw
+} // namespace fc
 
-#endif // NEURALNET_BLACKWELL_ENGINE_H_
+#endif // NEURALNET_FASTCUDA_ENGINE_H_

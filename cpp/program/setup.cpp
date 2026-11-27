@@ -16,7 +16,7 @@ void Setup::initializeSession(ConfigParser& cfg) {
 std::vector<std::string> Setup::getBackendPrefixes() {
   std::vector<std::string> prefixes;
   prefixes.push_back("cuda");
-  prefixes.push_back("blackwell");
+  prefixes.push_back("fastcuda");
   prefixes.push_back("trt");
   prefixes.push_back("opencl");
   prefixes.push_back("eigen");
@@ -86,8 +86,8 @@ vector<NNEvaluator*> Setup::initializeNNEvaluators(
 
   #if defined(USE_CUDA_BACKEND)
   string backendPrefix = "cuda";
-  #elif defined(USE_BLACKWELL_BACKEND)
-  string backendPrefix = "blackwell";
+  #elif defined(USE_FASTCUDA_BACKEND)
+  string backendPrefix = "fastcuda";
   #elif defined(USE_TENSORRT_BACKEND)
   string backendPrefix = "trt";
   #elif defined(USE_OPENCL_BACKEND)

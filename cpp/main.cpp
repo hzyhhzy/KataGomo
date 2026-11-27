@@ -213,8 +213,8 @@ string Version::getKataGoVersionFullInfo() {
 #define STRINGIFY2(x) STRINGIFY(x)
   out << "Compiled with CUDA version " << STRINGIFY2(CUDA_TARGET_VERSION) << endl;
 #endif
-#elif defined(USE_BLACKWELL_BACKEND)
-  out << "Using Blackwell SM120 backend" << endl;
+#elif defined(USE_FASTCUDA_BACKEND)
+  out << "Using FastCUDA (SM 8.9+ Ada/Blackwell) backend" << endl;
 #if defined(CUDA_TARGET_VERSION)
 #define STRINGIFY(x) #x
 #define STRINGIFY2(x) STRINGIFY(x)
@@ -264,8 +264,8 @@ string Version::getGitRevisionWithBackend() {
 
 #if defined(USE_CUDA_BACKEND)
   s += "-cuda";
-#elif defined(USE_BLACKWELL_BACKEND)
-  s += "-blackwell";
+#elif defined(USE_FASTCUDA_BACKEND)
+  s += "-fastcuda";
 #elif defined(USE_TENSORRT_BACKEND)
   s += "-trt";
 #elif defined(USE_OPENCL_BACKEND)
