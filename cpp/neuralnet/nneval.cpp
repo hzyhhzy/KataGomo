@@ -34,6 +34,13 @@ int getBackendHandleThreadCount(
   if(sameGpuConcurrency <= 0)
     throw StringError("CUDA server-thread GPU mapping does not contain the current thread");
   return sameGpuConcurrency;
+#elif defined(USE_FASTCUDA_BACKEND)
+  int sameGpuConcurrency = 0;
+  for(int idx : gpuIdxByServerThread) {
+    if(idx == gpuIdxForThisThread)
+      sameGpuConcurrency++;
+  }
+  return sameGpuConcurrency > 0 ? sameGpuConcurrency : backendNumThreads;
 #else
   (void)gpuIdxByServerThread;
   (void)gpuIdxForThisThread;
@@ -462,7 +469,7 @@ int NNEvaluator::getBenchmarkNumGlobalFeatures() const {
   return NNModelVersion::getNumGlobalFeatures(modelVersion);
 }
 
-#if !defined(USE_CUDA_BACKEND)
+#if !defined(USE_CUDA_BACKEND) && !defined(USE_FASTCUDA_BACKEND)
 bool NeuralNet::getBenchmarkRouteProof(
   const ComputeHandle* computeHandle,
   BenchmarkRouteProof& proof

@@ -51,7 +51,7 @@ endif()
 set(BUILD_DISTRIBUTED 0 CACHE BOOL "Build with http support for contributing to distributed training")
 set(USE_BACKEND CACHE STRING "Neural net backend")
 string(TOUPPER "${USE_BACKEND}" USE_BACKEND)
-set_property(CACHE USE_BACKEND PROPERTY STRINGS "" CUDA TENSORRT OPENCL EIGEN ONNX-CPU ONNX-DIRECTML)
+set_property(CACHE USE_BACKEND PROPERTY STRINGS "" CUDA FASTCUDA TENSORRT OPENCL EIGEN ONNX-CPU ONNX-DIRECTML)
 
 set(USE_TCMALLOC 0 CACHE BOOL "Use TCMalloc")
 set(NO_GIT_REVISION 0 CACHE BOOL "Disable embedding the git revision into the compiled exe")
@@ -637,6 +637,24 @@ elseif(USE_BACKEND STREQUAL "ONNX-DIRECTML")
   set(NEURALNET_BACKEND_SOURCES
     neuralnet/onnxbackend_directml.cpp
     )
+elseif(USE_BACKEND STREQUAL "FASTCUDA")
+  message(STATUS "-DUSE_BACKEND=FASTCUDA, using standalone SM 8.9 / SM 12.0 fused INT8/MXFP8/NVFP4 backend (zero cuDNN / zero CUTLASS).")
+  enable_language(CUDA)
+  add_library(katago_fastcuda_kernels OBJECT
+    neuralnet/fastcuda_kernels.cu)
+  set_target_properties(katago_fastcuda_kernels PROPERTIES
+    CUDA_ARCHITECTURES OFF
+    CUDA_STANDARD 17
+    CUDA_STANDARD_REQUIRED ON
+    POSITION_INDEPENDENT_CODE ON)
+  target_compile_options(katago_fastcuda_kernels PRIVATE
+    $<$<COMPILE_LANGUAGE:CUDA>:-O3;--use_fast_math;--threads=0;-gencode=arch=compute_89,code=sm_89;-gencode=arch=compute_120a,code=sm_120a>)
+  target_include_directories(katago_fastcuda_kernels PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/neuralnet")
+  set(NEURALNET_BACKEND_SOURCES
+    neuralnet/fastcudabackend.cpp
+    $<TARGET_OBJECTS:katago_fastcuda_kernels>)
 elseif(USE_BACKEND STREQUAL "")
   message(WARNING "${ColorBoldRed}WARNING: Using dummy neural net backend, intended for non-neural-net testing only, will fail on any code path requiring a neural net. To use neural net, specify -DUSE_BACKEND=CUDA or -DUSE_BACKEND=TENSORRT or -DUSE_BACKEND=OPENCL or -DUSE_BACKEND=EIGEN to compile with the respective backend.${ColorReset}")
   set(NEURALNET_BACKEND_SOURCES neuralnet/dummybackend.cpp)
@@ -838,14 +856,20 @@ if(KATAGO_BUILD_V105_WIRE_CONTRACT)
 endif()
 
 if(KATAGO_BUILD_NNRAWGATE)
-  if(NOT USE_BACKEND STREQUAL "CUDA")
-    message(FATAL_ERROR "KATAGO_BUILD_NNRAWGATE requires USE_BACKEND=CUDA")
+  if(NOT USE_BACKEND STREQUAL "CUDA" AND NOT USE_BACKEND STREQUAL "FASTCUDA")
+    message(FATAL_ERROR "KATAGO_BUILD_NNRAWGATE requires USE_BACKEND=CUDA or FASTCUDA")
   endif()
   target_sources(katago PRIVATE command/nnrawgate.cpp)
   target_compile_definitions(katago PRIVATE KATAGO_BUILD_NNRAWGATE=1)
 endif()
 
-if(USE_BACKEND STREQUAL "CUDA")
+if(USE_BACKEND STREQUAL "FASTCUDA")
+  target_compile_definitions(katago PRIVATE USE_FASTCUDA_BACKEND)
+  target_compile_definitions(katago PRIVATE CUDA_TARGET_VERSION=${CMAKE_CUDA_COMPILER_VERSION})
+  find_package(CUDAToolkit REQUIRED)
+  include_directories(SYSTEM ${CUDAToolkit_INCLUDE_DIRS})
+  target_link_libraries(katago CUDA::cudart CUDA::cublasLt)
+elseif(USE_BACKEND STREQUAL "CUDA")
   # cudafusedffn.cu is already part of either provider object whenever one of
   # these provider families is available. Export that implementation to the
   # generic CUDA backend as well; its runtime can_implement contract retains
