@@ -53,9 +53,13 @@ struct NodeStats {
   NodeStats& operator=(NodeStats&& other) = default;
 
   inline static double childWeight(int64_t edgeVisits, int64_t childVisits, double rawChildWeight) {
+    if(edgeVisits == childVisits && childVisits > 0)
+      return rawChildWeight;
     return rawChildWeight * ((double)edgeVisits / (double)std::max(childVisits,(int64_t)1));
   }
   inline static double childWeightSq(int64_t edgeVisits, int64_t childVisits, double rawChildWeightSq) {
+    if(edgeVisits == childVisits && childVisits > 0)
+      return rawChildWeightSq;
     return rawChildWeightSq * ((double)edgeVisits / (double)std::max(childVisits,(int64_t)1));
   }
   double getChildWeight(int64_t edgeVisits) {

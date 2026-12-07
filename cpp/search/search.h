@@ -128,6 +128,8 @@ struct Search {
   int nnXLen;
   int nnYLen;
   int policySize;
+  int locToPosTable[Board::MAX_ARR_SIZE];
+  Loc posToLocTable[NNPos::MAX_NN_POLICY_SIZE];
 
   //================================================================================================================
   // Mutated during search
@@ -179,7 +181,10 @@ struct Search {
   Player getPlayoutDoublingAdvantagePla() const;
 
   //Get the NNPos corresponding to a loc, convenience method
-  int getPos(Loc moveLoc) const;
+  inline int getPos(Loc moveLoc) const {
+    return locToPosTable[moveLoc];
+  }
+  void updatePosTables();
 
   //Clear all results of search and sets a new position or something else
   void setPosition(Player pla, const Board& board, const BoardHistory& history);

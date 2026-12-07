@@ -147,11 +147,13 @@ void Search::recomputeNodeStats(SearchNode& node, SearchThread& thread, int numV
       break;
     MoreNodeStats& stats = statsBuf[numGoodChildren];
 
-    Loc moveLoc = children[i].getMoveLocRelaxed();
     int64_t edgeVisits = children[i].getEdgeVisits();
+    if(edgeVisits <= 0)
+      continue;
+    Loc moveLoc = children[i].getMoveLocRelaxed();
     stats.stats = NodeStats(child->stats);
 
-    if(stats.stats.visits <= 0 || stats.stats.weightSum <= 0.0 || edgeVisits <= 0)
+    if(stats.stats.visits <= 0 || stats.stats.weightSum <= 0.0)
       continue;
 
     double childUtility = stats.stats.utilityAvg;
@@ -166,7 +168,7 @@ void Search::recomputeNodeStats(SearchNode& node, SearchThread& thread, int numV
   //Always tracks the sum of statsBuf[i].weightAdjusted across the children.
   double currentTotalChildWeight = origTotalChildWeight;
 
-  if(searchParams.useNoisePruning && numGoodChildren > 0) {
+  if(searchParams.useNoisePruning && numGoodChildren > 1) {
     double policyProbsBuf[NNPos::MAX_NN_POLICY_SIZE];
     {
       const NNOutput* nnOutput = node.getNNOutput();
@@ -304,6 +306,11 @@ void Search::downweightBadChildrenAndNormalizeWeight(
   if(numChildren <= 0 || currentTotalWeight <= 0.0)
     return;
 
+  if(numChildren == 1 && amountToPrune == 0.0 && amountToSubtract == 0.0 && statsBuf[0].stats.visits > 0) {
+    statsBuf[0].weightAdjusted = desiredTotalWeight;
+    return;
+  }
+
   if(searchParams.valueWeightExponent == 0 ) {
     for(int i = 0; i<numChildren; i++) {
       if(statsBuf[i].weightAdjusted < amountToPrune) {
@@ -350,30 +357,43 @@ void Search::downweightBadChildrenAndNormalizeWeight(
 
   double simpleValue = simpleValueSum / currentTotalWeight;
 
+  const double valWeightExp = searchParams.valueWeightExponent;
+  const bool hasPruneOrSub = (amountToPrune > 0.0 || amountToSubtract > 0.0);
   double totalNewUnnormWeight = 0.0;
   for(int i = 0; i<numChildren; i++) {
     if(statsBuf[i].stats.visits == 0)
       continue;
 
-    if(statsBuf[i].weightAdjusted < amountToPrune) {
-      currentTotalWeight -= statsBuf[i].weightAdjusted;
-      statsBuf[i].weightAdjusted = 0.0;
-      continue;
-    }
-    double newWeight = statsBuf[i].weightAdjusted - amountToSubtract;
-    if(newWeight <= 0) {
-      currentTotalWeight -= statsBuf[i].weightAdjusted;
-      statsBuf[i].weightAdjusted = 0.0;
-    }
-    else {
-      currentTotalWeight -= amountToSubtract;
-      statsBuf[i].weightAdjusted = newWeight;
+    if(hasPruneOrSub) {
+      if(statsBuf[i].weightAdjusted < amountToPrune) {
+        currentTotalWeight -= statsBuf[i].weightAdjusted;
+        statsBuf[i].weightAdjusted = 0.0;
+        continue;
+      }
+      double newWeight = statsBuf[i].weightAdjusted - amountToSubtract;
+      if(newWeight <= 0) {
+        currentTotalWeight -= statsBuf[i].weightAdjusted;
+        statsBuf[i].weightAdjusted = 0.0;
+      }
+      else {
+        currentTotalWeight -= amountToSubtract;
+        statsBuf[i].weightAdjusted = newWeight;
+      }
     }
 
     double z = (statsBuf[i].selfUtility - simpleValue) / stdevs[i];
     //Also just for numeric sanity, make sure everything has some tiny minimum value.
     double p = valueWeightDistribution->getCdf(z) + 0.0001;
-    statsBuf[i].weightAdjusted *= pow(p, searchParams.valueWeightExponent);
+    double pFactor;
+    if(valWeightExp == 0.25)
+      pFactor = sqrt(sqrt(p));
+    else if(valWeightExp == 0.5)
+      pFactor = sqrt(p);
+    else if(valWeightExp == 1.0)
+      pFactor = p;
+    else
+      pFactor = pow(p, valWeightExp);
+    statsBuf[i].weightAdjusted *= pFactor;
     totalNewUnnormWeight += statsBuf[i].weightAdjusted;
   }
 

@@ -2,6 +2,8 @@
 #include <random>
 #include <iostream>
 #include <cassert>
+#include <cstring>
+#include <algorithm>
 using namespace std;
 
 const Hash128 VCFsolver::zob_plaWhite = Hash128(0xb6f9e465597a77eeULL, 0xf1d583d960a4ce7fULL);
@@ -235,25 +237,7 @@ void VCFsolver::solve(const Board& kataboard, uint8_t pla, uint8_t& res, uint16_
   loc = x + 1 + (y + 1) * (xsize + 1);
 
 
-  //some debug information
-  totalnodenum += nodenum;
-  totalSolved++;
-
-  if (nodenum > 50000)
-  {
-  //  cout << "nodenum " << nodenum << "  res " << int(res) << endl;
- //   print();
-  }
-  if (nodenum >= MAXNODE)
-  {
-    totalAborted++;
-//    cout << "Hit vcf upper bound: nodenum=" << nodenum << endl;
-    //print();
-  }
-  if(totalSolved%100000==0)
-    {
-  //   cout << "  totalSolved " << totalSolved << "  totalNode " << totalnodenum <<  "  totalAborted " << totalAborted << endl;
-    }
+  //Debug counters omitted in hot path to avoid cross-thread cache-line false sharing.
 }
 
 inline void printnum2(int n)
@@ -326,98 +310,65 @@ int32_t VCFsolver::setBoard(const Board& b, uint8_t pla)
   int32_t result = 0;
 
   //clear
-  for (int i = 0; i < 4; i++)
-    for (int j = 0; j < sz; j++)
-      for (int k = 0; k < sz; k++)
-      {
-        mystonecount[i][j][k] = 0;
-        oppstonecount[i][j][k] = 0;
-      }
-  for (int y = 0; y < ysize; y++)
+  std::memset(mystonecount, 0, sizeof(mystonecount));
+  std::memset(oppstonecount, 0, sizeof(oppstonecount));
+
+  const bool addSixMy = (rules.basicRule == Rules::BASICRULE_STANDARD) ||
+    (rules.basicRule == Rules::BASICRULE_RENJU && forbiddenSide == C_MY);
+  const bool addSixOpp = (rules.basicRule == Rules::BASICRULE_STANDARD) ||
+    (rules.basicRule == Rules::BASICRULE_RENJU && forbiddenSide == C_OPP);
+  const int xMax = xsize - 5;
+  const int yMax = ysize - 5;
+
+  for (int y = 0; y < ysize; y++) {
+    const Color* row = b.colors + (y + 1) * (xsize + 1) + 1;
     for (int x = 0; x < xsize; x++)
     {
-      short loc = (x + 1) + (y + 1)*(xsize + 1);
-      auto c = b.colors[loc];
-
-      if (c == 0)board[y][x] = 0;
-      else if (c == pla)
+      auto c = row[x];
+      if (c == 0) {
+        board[y][x] = 0;
+        rootboard[y][x] = 0;
+        continue;
+      }
+      uint8_t (*sc)[sz][sz];
+      if (c == pla)
       {
         movenum++;
         board[y][x] = C_MY;
+        rootboard[y][x] = C_MY;
         boardhash ^= zob_board[0][y][x];
-        if(rules.basicRule==Rules::BASICRULE_STANDARD ||
-          (rules.basicRule==Rules::BASICRULE_RENJU && forbiddenSide== C_MY))
-            addNeighborSix(y, x, C_MY, 6);
+        if (addSixMy)
+          addNeighborSix(y, x, C_MY, 6);
+        sc = mystonecount;
       }
       else
       {
         board[y][x] = C_OPP;
+        rootboard[y][x] = C_OPP;
         boardhash ^= zob_board[1][y][x];
-        if(rules.basicRule==Rules::BASICRULE_STANDARD ||
-          (rules.basicRule==Rules::BASICRULE_RENJU && forbiddenSide== C_OPP))
+        if (addSixOpp)
           addNeighborSix(y, x, C_OPP, 6);
+        sc = oppstonecount;
       }
-      rootboard[y][x] = board[y][x];
+      // Increment only the 5-cell windows containing this stone
+      int x0 = std::max(0, x - 4);
+      int x1 = std::min(x, xMax);
+      for (int kx = x0; kx <= x1; kx++)
+        sc[0][y][kx]++;
+      int y0 = std::max(0, y - 4);
+      int y1 = std::min(y, yMax);
+      for (int ky = y0; ky <= y1; ky++)
+        sc[1][ky][x]++;
+      int d2Min = std::max(0, std::max(x - xMax, y - yMax));
+      int d2Max = std::min(4, std::min(x, y));
+      for (int i = d2Min; i <= d2Max; i++)
+        sc[2][y - i][x - i]++;
+      int d3Min = std::max(0, std::max(x - xMax, 4 - y));
+      int d3Max = std::min(4, std::min(x, ysize - 1 - y));
+      for (int i = d3Min; i <= d3Max; i++)
+        sc[3][y + i][x - i]++;
     }
-
-  //count stone num
-
-  //x
-  for (int y = 0; y < ysize; y++)
-    for (int x = 0; x < xsize-4; x++)
-    {
-      int mycount = 0, oppcount = 0;
-      for (int i = 0; i < 5; i++)
-      {
-        auto c = board[y][x + i];
-        if (c == C_MY)mycount++;
-        else if (c == C_OPP)oppcount++;
-      }
-      mystonecount[0][y][x] += mycount;
-      oppstonecount[0][y][x] += oppcount;
-    }
-  //y
-  for (int x = 0; x < xsize; x++)
-    for (int y = 0; y < ysize-4; y++)
-    {
-      int mycount = 0, oppcount = 0;
-      for (int i = 0; i < 5; i++)
-      {
-        auto c = board[y+i][x];
-        if (c == C_MY)mycount++;
-        else if (c == C_OPP)oppcount++;
-      }
-      mystonecount[1][y][x] += mycount;
-      oppstonecount[1][y][x] += oppcount;
-    }
-  //+x+y
-  for (int x = 0; x < xsize-4; x++)
-    for (int y = 0; y < ysize - 4; y++)
-    {
-      int mycount = 0, oppcount = 0;
-      for (int i = 0; i < 5; i++)
-      {
-        auto c = board[y + i][x+i];
-        if (c == C_MY)mycount++;
-        else if (c == C_OPP)oppcount++;
-      }
-      mystonecount[2][y][x] += mycount;
-      oppstonecount[2][y][x] += oppcount;
-    }
-  //+x-y
-  for (int x = 0; x < xsize - 4; x++)
-    for (int y = 4; y < ysize; y++)
-    {
-      int mycount = 0, oppcount = 0;
-      for (int i = 0; i < 5; i++)
-      {
-        auto c = board[y - i][x + i];
-        if (c == C_MY)mycount++;
-        else if (c == C_OPP)oppcount++;
-      }
-      mystonecount[3][y][x] += mycount;
-      oppstonecount[3][y][x] += oppcount;
-    }
+  }
 
   
 
@@ -427,6 +378,8 @@ int32_t VCFsolver::setBoard(const Board& b, uint8_t pla)
       {
         int my = mystonecount[t][y][x];
         int opp = oppstonecount[t][y][x];
+        if ((my | opp) == 0)
+          continue;
         if (my == 5 || opp == 5)
         {
           cout << "Why you give a finished board here\n";
@@ -817,90 +770,28 @@ void VCFsolver::undo(int x, int y, int64_t oppFourPos1, uint64_t threeCount1, bo
   if (updateHash) boardhash ^= zob_board[pla - 1][y][x];
 
   //这地方代码复用很差劲，如果要改，需要改一大堆
-  if (pla == C_MY)
+  if (pla == C_MY || pla == C_OPP)
   {
-    movenum--;
-    //x
-    //todo standard renju:-6 
-    for (int i = 0; i < 5; i++)
-    {
-      int x1 = x - i;
-      if (x1 < 0)break;
-      if (x1 >= xsize - 4)continue;
-      mystonecount[0][y][x1]--;
-    }
-    //y
-    for (int i = 0; i < 5; i++)
-    {
-      int y1 = y - i;
-      if (y1 < 0)break;
-      if (y1 >= ysize - 4)continue;
-      mystonecount[1][y1][x]--;
-    }
-    //+x+y
-    for (int i = 0; i < 5; i++)
-    {
-      int x1 = x - i;
-      int y1 = y - i;
-      if (x1 < 0)break;
-      if (y1 < 0)break;
-      if (x1 >= xsize - 4)continue;
-      if (y1 >= ysize - 4)continue;
-      mystonecount[2][y1][x1]--;
-    }
-    //+x+y
-    for (int i = 0; i < 5; i++)
-    {
-      int x1 = x - i;
-      int y1 = y + i;
-      if (x1 < 0)break;
-      if (y1 >= ysize)break;
-      if (x1 >= xsize - 4)continue;
-      if (y1 < 4)continue;
-      mystonecount[3][y1][x1]--;
-    }
-  }
-  else if (pla == C_OPP)
-  {
-    //x
-    //todo standard renju:-6 
-    for (int i = 0; i < 5; i++)
-    {
-      int x1 = x - i;
-      if (x1 < 0)break;
-      if (x1 >= xsize - 4)continue;
-      oppstonecount[0][y][x1]--;
-    }
-    //y
-    for (int i = 0; i < 5; i++)
-    {
-      int y1 = y - i;
-      if (y1 < 0)break;
-      if (y1 >= ysize - 4)continue;
-      oppstonecount[1][y1][x]--;
-    }
-    //+x+y
-    for (int i = 0; i < 5; i++)
-    {
-      int x1 = x - i;
-      int y1 = y - i;
-      if (x1 < 0)break;
-      if (y1 < 0)break;
-      if (x1 >= xsize - 4)continue;
-      if (y1 >= ysize - 4)continue;
-      oppstonecount[2][y1][x1]--;
-    }
-    //+x+y
-    for (int i = 0; i < 5; i++)
-    {
-      int x1 = x - i;
-      int y1 = y + i;
-      if (x1 < 0)break;
-      if (y1 >= ysize)break;
-      if (x1 >= xsize - 4)continue;
-      if (y1 < 4)continue;
-      oppstonecount[3][y1][x1]--;
-    }
+    if (pla == C_MY) movenum--;
+    uint8_t (*sc)[sz][sz] = (pla == C_MY) ? mystonecount : oppstonecount;
+    const int xMax = xsize - 5;
+    const int yMax = ysize - 5;
+    int x0 = std::max(0, x - 4);
+    int x1 = std::min(x, xMax);
+    for (int kx = x0; kx <= x1; kx++)
+      sc[0][y][kx]--;
+    int y0 = std::max(0, y - 4);
+    int y1 = std::min(y, yMax);
+    for (int ky = y0; ky <= y1; ky++)
+      sc[1][ky][x]--;
+    int d2Min = std::max(0, std::max(x - xMax, y - yMax));
+    int d2Max = std::min(4, std::min(x, y));
+    for (int i = d2Min; i <= d2Max; i++)
+      sc[2][y - i][x - i]--;
+    int d3Min = std::max(0, std::max(x - xMax, 4 - y));
+    int d3Max = std::min(4, std::min(x, ysize - 1 - y));
+    for (int i = d3Min; i <= d3Max; i++)
+      sc[3][y + i][x - i]--;
   }
   else
   {

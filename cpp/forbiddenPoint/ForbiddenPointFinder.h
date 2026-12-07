@@ -25,9 +25,11 @@ public:
 	char cBoard[COMPILE_MAX_BOARD_LEN + 2][COMPILE_MAX_BOARD_LEN + 2];
 	CForbiddenPointFinder();
 	CForbiddenPointFinder(int size);
+	CForbiddenPointFinder(int size, bool clearInterior);
 	virtual ~CForbiddenPointFinder();
 
 	void Clear();
+	void ClearBordersOnly();
 	int  AddStone(int x, int y, char cStone);
 	bool isForbidden(int x, int y);
 	bool isForbiddenNoNearbyCheck(int x, int y);

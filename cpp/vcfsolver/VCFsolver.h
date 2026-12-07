@@ -55,7 +55,7 @@ public:
   //uint8_t mystonecount2[ysize - 4][xsize];//y
   //uint8_t mystonecount3[ysize - 4][xsize - 4];//+x+y
   //uint8_t mystonecount4[ysize - 4][xsize - 4];//+x-y
-  vector<int64_t> threes;
+  int64_t threes[4 * sz * sz];
   //mystonecount[t][y][x]对应(t*sz*sz+y*sz+x)<<32|pos1<<16|pos2,   pos=y*sz+x
   //眠三表。可能有被堵死的眠三，但初始时的死眠三不计
   uint64_t threeCount;//表示当前threes的前多少个有效。为了降低计算量，不删除threes里面多余的项
@@ -74,7 +74,7 @@ public:
   static uint64_t totalnodenum;
 
   static void init();
-  VCFsolver(const Rules rules):rules(rules){ threes.resize(4 * sz * sz); }
+  VCFsolver(const Rules rules):rules(rules){}
   void solve(const Board& kataboard, uint8_t pla,uint8_t& res,uint16_t& loc);
   void print();
   void printRoot();

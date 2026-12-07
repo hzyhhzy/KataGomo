@@ -27,6 +27,13 @@ CForbiddenPointFinder::CForbiddenPointFinder(int size) : f_boardsize(size)
 {
 	Clear();
 }
+CForbiddenPointFinder::CForbiddenPointFinder(int size, bool clearInterior) : f_boardsize(size)
+{
+	if(clearInterior)
+		Clear();
+	else
+		ClearBordersOnly();
+}
 
 CForbiddenPointFinder::~CForbiddenPointFinder()
 {
@@ -51,6 +58,17 @@ void CForbiddenPointFinder::Clear()
 	for (int i=1; i<=f_boardsize; i++)
 		for (int j=1; j<=f_boardsize; j++)
 			cBoard[i][j] = C_EMPTY;
+}
+
+void CForbiddenPointFinder::ClearBordersOnly()
+{
+	for (int i=0; i<f_boardsize+2; i++)
+	{
+		cBoard[0][i] = '$';
+		cBoard[(f_boardsize+1)][i] = '$';
+		cBoard[i][0] = '$';
+		cBoard[i][(f_boardsize+1)] = '$';
+	}
 }
 
 int CForbiddenPointFinder::AddStone(int x, int y, char cStone)//这个函数没用过

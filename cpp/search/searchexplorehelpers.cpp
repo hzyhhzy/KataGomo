@@ -1,6 +1,7 @@
 #include "../search/search.h"
 
 #include "../search/searchnode.h"
+#include <cstring>
 
 //------------------------
 #include "../core/using.h"
@@ -123,12 +124,13 @@ double Search::getExploreSelectionValueOfChild(
   double childUtility;
   if(childVisits <= 0 || childWeight <= 0.0)
     childUtility = fpuValue;
+  else if(searchParams.noResultUtilityReduce == 0.0 && searchParams.noResultUtilityForWhite == 0.0)
+    childUtility = utilityAvg;
   else {
     double parentNoResultValueAvg = parent.stats.noResultValueAvg.load(std::memory_order_acquire);
     double d = searchParams.noResultUtilityReduce * (1 - parentNoResultValueAvg);
     childUtility =
       utilityAvg - noResultValueAvg * noResultUtilityDecrease(searchParams.noResultUtilityForWhite, d, parent.nextPla);
-
   }
 
   //Virtual losses to direct threads down different paths
@@ -275,7 +277,14 @@ double Search::getFpuValueForChildrenAssumeVisited(
 
   double parentUtilityForFPU = parentUtility;
   if(searchParams.fpuParentWeightByVisitedPolicy) {
-    double avgWeight = std::min(1.0, pow(policyProbMassVisited, searchParams.fpuParentWeightByVisitedPolicyPow));
+    double pPow;
+    if(searchParams.fpuParentWeightByVisitedPolicyPow == 1.0)
+      pPow = policyProbMassVisited;
+    else if(searchParams.fpuParentWeightByVisitedPolicyPow == 0.5)
+      pPow = sqrt(policyProbMassVisited);
+    else
+      pPow = pow(policyProbMassVisited, searchParams.fpuParentWeightByVisitedPolicyPow);
+    double avgWeight = std::min(1.0, pPow);
     parentUtilityForFPU = avgWeight * parentUtility + (1.0 - avgWeight) * getUtilityFromNN(*(node.getNNOutput()));
   }
   else if(searchParams.fpuParentWeight > 0.0) {
@@ -318,23 +327,40 @@ void Search::selectBestChildToDescend(
   double totalChildWeight = 0.0;
   const NNOutput* nnOutput = node.getNNOutput();
   assert(nnOutput != NULL);
+
+  std::memset(posesWithChildBuf, 0, (size_t)policySize * sizeof(bool));
+
+  struct CachedChild {
+    const SearchNode* child;
+    Loc moveLoc;
+    float nnPolicyProb;
+    int64_t edgeVisits;
+    int64_t childVisits;
+    double childWeight;
+  };
+  CachedChild cachedChildren[NNPos::MAX_NN_POLICY_SIZE];
+  numChildrenFound = 0;
+
   for(int i = 0; i<childrenCapacity; i++) {
     const SearchNode* child = children[i].getIfAllocated();
     if(child == NULL)
       break;
     Loc moveLoc = children[i].getMoveLocRelaxed();
     int movePos = getPos(moveLoc);
+    posesWithChildBuf[movePos] = true;
     float nnPolicyProb = nnOutput->getPolicyProbMaybeNoised(movePos);
-    if(nnPolicyProb < 0)
-      continue;
-    policyProbMassVisited += nnPolicyProb;
-
     int64_t edgeVisits = children[i].getEdgeVisits();
-    double childWeight = child->stats.getChildWeight(edgeVisits);
-
-    totalChildWeight += childWeight;
-    if(childWeight > maxChildWeight)
-      maxChildWeight = childWeight;
+    int64_t childVisits = 0;
+    double childWeight = 0.0;
+    if(nnPolicyProb >= 0) {
+      policyProbMassVisited += nnPolicyProb;
+      childVisits = child->stats.visits.load(std::memory_order_acquire);
+      childWeight = child->stats.getChildWeight(edgeVisits, childVisits);
+      totalChildWeight += childWeight;
+      if(childWeight > maxChildWeight)
+        maxChildWeight = childWeight;
+    }
+    cachedChildren[numChildrenFound++] = {child, moveLoc, nnPolicyProb, edgeVisits, childVisits, childWeight};
   }
   //Probability mass should not sum to more than 1, giving a generous allowance
   //for floating point error.
@@ -351,45 +377,101 @@ void Search::selectBestChildToDescend(
     parentUtility, parentWeightPerVisit, parentUtilityStdevFactor
   );
 
-  std::fill(posesWithChildBuf,posesWithChildBuf+NNPos::MAX_NN_POLICY_SIZE,false);
-
   double exploreScaling = getExploreScaling(totalChildWeight, parentUtilityStdevFactor);
 
-  //Try all existing children
-  //Also count how many children we actually find
-  numChildrenFound = 0;
-  for(int i = 0; i<childrenCapacity; i++) {
-    const SearchNode* child = children[i].getIfAllocated();
-    if(child == NULL)
-      break;
-    numChildrenFound++;
-    int64_t childEdgeVisits = children[i].getEdgeVisits();
+  double noResultUtilDec = 0.0;
+  if(searchParams.noResultUtilityReduce != 0.0 || searchParams.noResultUtilityForWhite != 0.0) {
+    double parentNoResultValueAvg = node.stats.noResultValueAvg.load(std::memory_order_acquire);
+    double d = searchParams.noResultUtilityReduce * (1.0 - parentNoResultValueAvg);
+    noResultUtilDec = noResultUtilityDecrease(searchParams.noResultUtilityForWhite, d, node.nextPla);
+  }
+  const Player nodePla = node.nextPla;
+  const double utilityRadius = searchParams.winLossUtilityFactor;
+  const double virtualLossUtility = (nodePla == P_WHITE ? -utilityRadius : utilityRadius);
+  const bool checkRootSpecial = isRoot && (
+    searchParams.futileVisitsThreshold > 0 ||
+    searchParams.rootDesiredPerChildVisitsCoeff > 0.0 ||
+    rootHintLoc != Board::NULL_LOC ||
+    searchParams.wideRootNoise > 0.0
+  );
 
-    Loc moveLoc = children[i].getMoveLocRelaxed();
-    bool isDuringSearch = true;
-    double selectionValue = getExploreSelectionValueOfChild(
-      node,
-      nnOutput->getPolicyProbMaybeNoised(getPos(moveLoc)),
-      child,
-      moveLoc,
-      exploreScaling,
-      totalChildWeight,childEdgeVisits,fpuValue,
-      parentUtility,parentWeightPerVisit,
-      isDuringSearch,maxChildWeight,&thread
-    );
-    if(selectionValue > maxSelectionValue) {
-      // if(child->state.load(std::memory_order_seq_cst) == SearchNode::STATE_EVALUATING) {
-      //   selectionValue -= EVALUATING_SELECTION_VALUE_PENALTY;
-      //   if(isRoot && child->prevMoveLoc == Location::ofString("K4",thread.board)) {
-      //     out << "ouch" << "\n";
-      //   }
-      // }
-      maxSelectionValue = selectionValue;
-      bestChildIdx = i;
-      bestChildMoveLoc = moveLoc;
+  //Try all existing children using cached Loop 1 data
+  for(int i = 0; i<numChildrenFound; i++) {
+    const CachedChild& c = cachedChildren[i];
+    float nnPolicyProb = c.nnPolicyProb;
+    if(nnPolicyProb < 0 && !(isRoot && rootHintLoc != Board::NULL_LOC))
+      continue;
+
+    const SearchNode* child = c.child;
+    int32_t childVirtualLosses = child->virtualLosses.load(std::memory_order_acquire);
+    int64_t childVisits = c.childVisits;
+    double childWeight = c.childWeight;
+
+    double childUtility;
+    if(childVisits <= 0 || childWeight <= 0.0)
+      childUtility = fpuValue;
+    else {
+      double utilityAvg = child->stats.utilityAvg.load(std::memory_order_acquire);
+      if(noResultUtilDec != 0.0) {
+        double noResultValueAvg = child->stats.noResultValueAvg.load(std::memory_order_acquire);
+        childUtility = utilityAvg - noResultValueAvg * noResultUtilDec;
+      }
+      else {
+        childUtility = utilityAvg;
+      }
     }
 
-    posesWithChildBuf[getPos(moveLoc)] = true;
+    if(childVirtualLosses > 0) {
+      double virtualLossWeight = childVirtualLosses * searchParams.numVirtualLossesPerThread;
+      double virtualLossWeightFrac = virtualLossWeight / (virtualLossWeight + std::max(0.25, childWeight));
+      childUtility = childUtility + (virtualLossUtility - childUtility) * virtualLossWeightFrac;
+      childWeight += virtualLossWeight;
+    }
+
+    double selectionValue = POLICY_ILLEGAL_SELECTION_VALUE;
+    if(checkRootSpecial) {
+      bool decided = false;
+      if(searchParams.futileVisitsThreshold > 0) {
+        double requiredWeight = searchParams.futileVisitsThreshold * maxChildWeight;
+        double averageVisitsPerWeight = (c.edgeVisits + 1.0) / (childWeight + parentWeightPerVisit);
+        double estimatedRequiredVisits = requiredWeight * averageVisitsPerWeight;
+        if(childVisits + thread.upperBoundVisitsLeft < estimatedRequiredVisits) {
+          selectionValue = FUTILE_VISITS_PRUNE_VALUE;
+          decided = true;
+        }
+      }
+      if(!decided && searchParams.rootDesiredPerChildVisitsCoeff > 0.0) {
+        if(nnPolicyProb > 0 && childWeight < sqrt(nnPolicyProb * totalChildWeight * searchParams.rootDesiredPerChildVisitsCoeff)) {
+          selectionValue = 1e20;
+          decided = true;
+        }
+      }
+      if(!decided && rootHintLoc != Board::NULL_LOC && c.moveLoc == rootHintLoc) {
+        double averageWeightPerVisit = (childWeight + parentWeightPerVisit) / (childVisits + 1.0);
+        for(int j = 0; j < numChildrenFound; j++) {
+          if(childWeight + averageWeightPerVisit < cachedChildren[j].childWeight * 0.8) {
+            selectionValue = 1e20;
+            decided = true;
+            break;
+          }
+        }
+      }
+      if(!decided) {
+        if(searchParams.wideRootNoise > 0.0 && nnPolicyProb >= 0) {
+          maybeApplyWideRootNoise(childUtility, nnPolicyProb, searchParams, &thread, node);
+        }
+        selectionValue = getExploreSelectionValue(exploreScaling, nnPolicyProb, childWeight, childUtility, nodePla);
+      }
+    }
+    else {
+      selectionValue = getExploreSelectionValue(exploreScaling, nnPolicyProb, childWeight, childUtility, nodePla);
+    }
+
+    if(selectionValue > maxSelectionValue) {
+      maxSelectionValue = selectionValue;
+      bestChildIdx = i;
+      bestChildMoveLoc = c.moveLoc;
+    }
   }
 
   const std::vector<int>& avoidMoveUntilByLoc = thread.pla == P_BLACK ? avoidMoveUntilByLocBlack : avoidMoveUntilByLocWhite;
@@ -397,38 +479,57 @@ void Search::selectBestChildToDescend(
   //Try the new child with the best policy value
   Loc bestNewMoveLoc = Board::NULL_LOC;
   float bestNewNNPolicyProb = -1.0f;
-  for(int movePos = 0; movePos<policySize; movePos++) {
-    bool alreadyTried = posesWithChildBuf[movePos];
-    if(alreadyTried)
-      continue;
-
-    Loc moveLoc = NNPos::posToLoc(movePos,thread.board.x_size,thread.board.y_size,nnXLen,nnYLen);
-    if(moveLoc == Board::NULL_LOC)
-      continue;
-
-    //Special logic for the root
-    if(isRoot) {
-      assert(thread.board.pos_hash == rootBoard.pos_hash);
-      assert(thread.pla == rootPla);
-      if(!isAllowedRootMove(moveLoc))
-        continue;
+  if(!isRoot && avoidMoveUntilByLoc.empty() && nnOutput->noisedPolicyProbs == NULL) {
+    //Fast exact scan over quantized uint8_t policy (policyDequant is strictly monotonic on 0..255 with 0 -> -1.0f)
+    const uint8_t* qPolicy = reinterpret_cast<const uint8_t*>(nnOutput->policyProbsQuantized);
+    uint8_t bestRaw = 0;
+    int bestMovePos = -1;
+    for(int movePos = 0; movePos < policySize; movePos++) {
+      uint8_t raw = qPolicy[movePos];
+      if(raw > bestRaw && !posesWithChildBuf[movePos]) {
+        if(posToLocTable[movePos] != Board::NULL_LOC) {
+          bestRaw = raw;
+          bestMovePos = movePos;
+        }
+      }
     }
-    if(avoidMoveUntilByLoc.size() > 0) {
-      assert(avoidMoveUntilByLoc.size() >= Board::MAX_ARR_SIZE);
-      int untilDepth = avoidMoveUntilByLoc[moveLoc];
-      if(thread.history.moveHistory.size() - rootHistory.moveHistory.size() < untilDepth)
-        continue;
+    if(bestMovePos >= 0) {
+      bestNewMoveLoc = posToLocTable[bestMovePos];
+      bestNewNNPolicyProb = NNOutput::policyDequant(bestRaw);
     }
+  }
+  else {
+    for(int movePos = 0; movePos<policySize; movePos++) {
+      if(posesWithChildBuf[movePos])
+        continue;
 
-    //Quit immediately for illegal moves
-    float nnPolicyProb = nnOutput->getPolicyProbMaybeNoised(movePos);
-    if(nnPolicyProb < 0)
-      continue;
+      Loc moveLoc = posToLocTable[movePos];
+      if(moveLoc == Board::NULL_LOC)
+        continue;
 
+      //Special logic for the root
+      if(isRoot) {
+        assert(thread.board.pos_hash == rootBoard.pos_hash);
+        assert(thread.pla == rootPla);
+        if(!isAllowedRootMove(moveLoc))
+          continue;
+      }
+      if(avoidMoveUntilByLoc.size() > 0) {
+        assert(avoidMoveUntilByLoc.size() >= Board::MAX_ARR_SIZE);
+        int untilDepth = avoidMoveUntilByLoc[moveLoc];
+        if(thread.history.moveHistory.size() - rootHistory.moveHistory.size() < untilDepth)
+          continue;
+      }
 
-    if(nnPolicyProb > bestNewNNPolicyProb) {
-      bestNewNNPolicyProb = nnPolicyProb;
-      bestNewMoveLoc = moveLoc;
+      //Quit immediately for illegal moves
+      float nnPolicyProb = nnOutput->getPolicyProbMaybeNoised(movePos);
+      if(nnPolicyProb < 0)
+        continue;
+
+      if(nnPolicyProb > bestNewNNPolicyProb) {
+        bestNewNNPolicyProb = nnPolicyProb;
+        bestNewMoveLoc = moveLoc;
+      }
     }
   }
   if(bestNewMoveLoc != Board::NULL_LOC) {

@@ -234,6 +234,21 @@ void BoardHistory::makeBoardMoveAssumeLegal(Board& board, Loc moveLoc, Player mo
 
 }
 
+void BoardHistory::makeBoardMoveAssumeLegalNonTerminal(Board& board, Loc moveLoc, Player movePla) {
+  isGameFinished = false;
+  winner = C_EMPTY;
+  isNoResult = false;
+  isResignation = false;
+
+  board.playMoveAssumeLegal(moveLoc, movePla);
+
+  currentRecentBoardIdx = (currentRecentBoardIdx + 1) % NUM_RECENT_BOARDS;
+  recentBoards[currentRecentBoardIdx] = board;
+
+  moveHistory.push_back(Move(moveLoc, movePla));
+  presumedNextMovePla = getOpp(movePla);
+}
+
 
 
 Hash128 BoardHistory::getSituationRulesHash(const Board& board, const BoardHistory& hist, Player nextPlayer) {

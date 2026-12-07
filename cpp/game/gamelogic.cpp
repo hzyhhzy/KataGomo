@@ -196,12 +196,15 @@ bool Board::isForbidden(Loc loc) const {
       }
 
     if(nearbyBlack >= 2) {
-      CForbiddenPointFinder fpf(x_size);
-      for(int x = 0; x < x_size; x++)
-        for(int y = 0; y < y_size; y++) {
-          fpf.SetStone(x, y, colors[Location::getLoc(x, y, x_size)]);
+      CForbiddenPointFinder fpf(x_size, false);
+      const int stride = x_size + 1;
+      for(int cy = 0; cy < y_size; cy++) {
+        const Color* row = colors + (cy + 1) * stride + 1;
+        for(int cx = 0; cx < x_size; cx++) {
+          fpf.cBoard[cx + 1][cy + 1] = row[cx];
         }
-      if(fpf.isForbiddenNoNearbyCheck(Location::getX(loc, x_size), Location::getY(loc, x_size)))
+      }
+      if(fpf.isForbiddenNoNearbyCheck(x, y))
         return true;
     }
   }
@@ -229,13 +232,16 @@ bool Board::isForbiddenAlreadyPlayed(Loc loc) const {
       }
 
     if(nearbyBlack >= 3) {
-      CForbiddenPointFinder fpf(x_size);
-      for(int x = 0; x < x_size; x++)
-        for(int y = 0; y < y_size; y++) {
-          fpf.SetStone(x, y, colors[Location::getLoc(x, y, x_size)]);
+      CForbiddenPointFinder fpf(x_size, false);
+      const int stride = x_size + 1;
+      for(int cy = 0; cy < y_size; cy++) {
+        const Color* row = colors + (cy + 1) * stride + 1;
+        for(int cx = 0; cx < x_size; cx++) {
+          fpf.cBoard[cx + 1][cy + 1] = row[cx];
         }
-      fpf.SetStone(Location::getX(loc, x_size), Location::getY(loc, x_size), C_EMPTY);
-      if(fpf.isForbiddenNoNearbyCheck(Location::getX(loc, x_size), Location::getY(loc, x_size)))
+      }
+      fpf.cBoard[x + 1][y + 1] = C_EMPTY;
+      if(fpf.isForbiddenNoNearbyCheck(x, y))
         return true;
     }
   }

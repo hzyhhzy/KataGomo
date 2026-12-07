@@ -119,6 +119,7 @@ Search::Search(SearchParams params, NNEvaluator* nnEval, Logger* lg, const strin
   mutexPool = new MutexPool(nodeTable->mutexPool->getNumMutexes());
 
   rootHistory.clear(rootBoard,rootPla,Rules());
+  updatePosTables();
 }
 
 Search::~Search() {
@@ -147,8 +148,11 @@ Player Search::getPlayoutDoublingAdvantagePla() const {
   return searchParams.playoutDoublingAdvantagePla == C_EMPTY ? plaThatSearchIsFor : searchParams.playoutDoublingAdvantagePla;
 }
 
-int Search::getPos(Loc moveLoc) const {
-  return NNPos::locToPos(moveLoc,rootBoard.x_size,nnXLen,nnYLen);
+void Search::updatePosTables() {
+  for(Loc loc = 0; loc < Board::MAX_ARR_SIZE; loc++)
+    locToPosTable[loc] = NNPos::locToPos(loc, rootBoard.x_size, nnXLen, nnYLen);
+  for(int pos = 0; pos < NNPos::MAX_NN_POLICY_SIZE; pos++)
+    posToLocTable[pos] = (pos < policySize) ? NNPos::posToLoc(pos, rootBoard.x_size, rootBoard.y_size, nnXLen, nnYLen) : Board::NULL_LOC;
 }
 
 void Search::setPosition(Player pla, const Board& board, const BoardHistory& history) {
@@ -159,6 +163,7 @@ void Search::setPosition(Player pla, const Board& board, const BoardHistory& his
   rootHistory = history;
   avoidMoveUntilByLocBlack.clear();
   avoidMoveUntilByLocWhite.clear();
+  updatePosTables();
 }
 
 void Search::setPlayerAndClearHistory(Player pla) {
@@ -241,6 +246,7 @@ void Search::setNNEval(NNEvaluator* nnEval) {
   assert(nnXLen > 0 && nnXLen <= NNPos::MAX_BOARD_LEN);
   assert(nnYLen > 0 && nnYLen <= NNPos::MAX_BOARD_LEN);
   policySize = NNPos::getPolicySize(nnXLen,nnYLen);
+  updatePosTables();
 }
 
 void Search::clearSearch() {
@@ -1163,7 +1169,13 @@ bool Search::playoutDescend(
       }
 
       //Make the move!
-      thread.history.makeBoardMoveAssumeLegal(thread.board,bestChildMoveLoc,thread.pla);
+      //If child is already expanded and not forceNonTerminal, this edge is guaranteed non-terminal
+      //(terminal moves flip ZOBRIST_GAME_IS_OVER in graphHash and stay STATE_UNEVALUATED).
+      int childState = child->state.load(std::memory_order_acquire);
+      if(childState >= SearchNode::STATE_EXPANDED0 && !child->forceNonTerminal)
+        thread.history.makeBoardMoveAssumeLegalNonTerminal(thread.board,bestChildMoveLoc,thread.pla);
+      else
+        thread.history.makeBoardMoveAssumeLegal(thread.board,bestChildMoveLoc,thread.pla);
       thread.pla = getOpp(thread.pla);
       if(searchParams.useGraphSearch)
         thread.graphHash = GraphHash::getGraphHash(thread.history, thread.pla
