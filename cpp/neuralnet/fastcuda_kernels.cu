@@ -7923,11 +7923,11 @@ struct FastCudaFullEngineImpl {
     multiStream = (concurrentStreams >= 2);
 
     // Unified zero-calib PERFECT (<= 0.005) defaults:
-    // - SM 12.0+ (Blackwell): clipped SwiGLU (b36) -> perf_int8_nv4 (RTN NVFP4 Dual-FFN V2 + DN); unclipped (b24) -> perf_int8_mx8
+    // - SM 12.0+ (Blackwell): perf_int8_mx8 across all models (both clipped b36 and unclipped b24; lossless Elo in 6,000-game 100po match)
     // - SM 8.9 (Ada / 4090 D): int8 (All-Fused INT8 + FP16 Attn, zero calibration)
     const bool hasModelClip = (!model.layers.empty() && model.layers[0].swigluClip > 0.0f);
     if (reqMode == FastCudaMode::AUTO) {
-      mode = isSm120 ? (hasModelClip ? FastCudaMode::PERF_INT8_NV4 : FastCudaMode::PERF_INT8_MX8) : FastCudaMode::INT8;
+      mode = isSm120 ? FastCudaMode::PERF_INT8_MX8 : FastCudaMode::INT8;
     } else {
       mode = reqMode;
     }
