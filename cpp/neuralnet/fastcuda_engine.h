@@ -12,7 +12,7 @@ typedef struct CUstream_st* cudaStream_t;
 namespace fc {
 
 enum class FastCudaMode {
-  AUTO = -1,                // Unified zero-calib PERFECT (<= 0.005) default: perf_int8_mx8 across all models (C=256 & C=384)
+  AUTO = -1,                // Unified zero-calib PERFECT (<= 0.005) default: SM 12.0+ perf_int8_mx8 across all models (C=256 & C=384); SM 8.9 int8
   MXFP8 = 0,                // Zero-calib all-MXFP8 + FP16 MegaAttn-V3
   PERF_DN_NVFP4 = 1,        // 36L DOWN GPTQ-NVFP4 + MXFP8 + FP16 MegaAttn-V3 (C384)
   PERF_HYB16_NVFP4 = 2,     // Mid-16L Fused Dual-FFN NVFP4 + 36L DOWN NVFP4 + FP16 MegaAttn-V3 (C384)
