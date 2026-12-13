@@ -675,7 +675,7 @@ body.debug .debug-bar{display:flex}
 
   const S = {
     moves: [], cursor: 0, redo: [], human: 1, ai: 2, turn: 1,
-    seconds: 1.5, thinking: false, ready: false, gameOver: false,
+    seconds: 6, thinking: false, ready: false, gameOver: false,
     last: null, hint: null, req: 0, rule: 'freestyle',
     showNumbers: true, showCoords: true, showForbidden: false,
     showClock: true, showLog: false, showAnalysis: true,
@@ -1154,7 +1154,7 @@ body.debug .debug-bar{display:flex}
     $('thinking').classList.remove('show');
     S.ready = false;
     $('loadMask').classList.add('show');
-    worker = new Worker('engine-worker-v33.js?v=36');
+    worker = new Worker('engine-worker-v33.js?v=37');
     let buf = S.modelBuffer || null;
     if (!buf) {
       setLoad('正在装载 KataGomo', '下载权重 0 / 14 MB', 5);
