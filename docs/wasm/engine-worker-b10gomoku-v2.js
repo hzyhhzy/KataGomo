@@ -1,6 +1,6 @@
 importScripts('dist/gpu/katago.js?v=gpu1');
 let M=null, ready=false, board=15;
-let gpuWorker=null, gpuSAB=null, GPUReady=false, SAB=null, CTRL=null, F32=null;
+let LAST_N=1, gpuWorker=null, gpuSAB=null, GPUReady=false, SAB=null, CTRL=null, F32=null;
 const GPU_IN=4, MAXB=16;
 const SP_STRIDE=22*225, GL_STRIDE=39, POL_STRIDE=225, VAL_STRIDE=3;
 const enc=new TextEncoder();
@@ -12,7 +12,7 @@ self.kgGpuEval=function(spatialPtr,globalPtr,n,policyPtr,valuePtr){
     if(Atomics.wait(CTRL,0,1,20)==='timed-out'){}
   }
   try{
-    const nb = Math.max(1, Math.min(MAXB, n|0));
+    const nb = Math.max(1, Math.min(MAXB, n|0)); LAST_N=nb;
     const sp0=spatialPtr>>2; for(let bi=0;bi<nb;bi++){for(let pp=0;pp<225;pp++){for(let cc=0;cc<22;cc++){F32[GPU_IN+bi*SP_STRIDE+cc*225+pp]=M.HEAPF32[sp0+bi*SP_STRIDE+pp*22+cc];}}}
     F32.set(M.HEAPF32.subarray(globalPtr>>2,(globalPtr>>2)+GL_STRIDE*nb),GPU_IN+SP_STRIDE*nb);
     const polOff=GPU_IN+SP_STRIDE*nb+GL_STRIDE*nb;
@@ -86,6 +86,7 @@ self.onmessage=async(e)=>{
       const t0=performance.now();
       const apply=d.type==='genmove'?1:0;
       const raw=M.ccall('kg_genmove','string',['string','number','number','number'],[d.moves||'',d.color||2,Number(d.seconds)||3,apply]);
+      try{const nb=LAST_N||1; const polOff=GPU_IN+SP_STRIDE*nb+GL_STRIDE*nb; let aa=[]; for(let i=0;i<225;i++)aa.push([F32[polOff+i],i]); aa.sort((a,b)=>b[0]-a[0]); console.log('[pol]',JSON.stringify(aa.slice(0,8)));}catch(e){console.log('[polerr]',String(e));}
       try{postMessage({type:'progress',pct:95,text:'sab3='+Atomics.load(CTRL,3)});}catch(e){}
       let result;try{result=JSON.parse(raw);}catch(e){result={error:'bad result '+raw};}
       result.req=d.req;result.kind=d.type==='hint'?'hint':'move';result.elapsed=Math.round(performance.now()-t0);
