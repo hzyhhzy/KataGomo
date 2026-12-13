@@ -30,7 +30,7 @@ jobs:
         run: |
           sed -i 's/const SLOTS = 8;/const SLOTS = 16;/; s/const BATCH_MAX = 8;/const BATCH_MAX = 16;/; s/Math.min(8, msg.batch || 1)/Math.min(16, msg.batch || 1)/; s/const BATCH_WAIT_MS = 1;/const BATCH_WAIT_MS = 2;/' docs/wasm/gpu-worker-b10-port.js
           sed -i 's/gpu-worker-b10-port.js?v=8/gpu-worker-b10-port.js?v=16/; s/katago.js?v=port3/katago.js?v=batch16/; s/20261213port1/20261213batch16/g; s/Math.min(8,Math.max(1,Number(d.threads)||8))/Math.min(16,Math.max(1,Number(d.threads)||8))/' docs/wasm/engine-worker-v33.js
-          sed -i "s/seconds: 1.5, thinking/seconds: 6, thinking/; s/threads: 16, style/threads: 8, style/" docs/wasm/katago-b10gpu.html
+          sed -i 's/seconds: 1.5, thinking/seconds: 6, thinking/; s/threads: 16, style/threads: 8, style/' docs/wasm/katago-b10gpu.html
           grep -E 'SLOTS|BATCH_MAX|gpu-worker|batch16|seconds: 6|Math.min' docs/wasm/gpu-worker-b10-port.js docs/wasm/engine-worker-v33.js docs/wasm/katago-b10gpu.html | head -30
 
       - name: Setup Emscripten
@@ -85,12 +85,13 @@ jobs:
           cp wasm-dist/katago.js docs/wasm/dist/katago.js
           cp wasm-dist/katago.wasm docs/wasm/dist/katago.wasm
           if [ -f wasm-dist/katago.worker.js ]; then cp wasm-dist/katago.worker.js docs/wasm/dist/katago.worker.js; fi
-          sed -i 's/engine-worker-v33.js?v=36/engine-worker-v33.js?v=37/; s/engine-worker-v33.js?v=35/engine-worker-v33.js?v=37/' docs/wasm/katago-b10gpu.html
-          sed -i 's/katago-b10gpu.html?v=36/katago-b10gpu.html?v=37/; s/katago-b10gpu.html?v=35/katago-b10gpu.html?v=37/' docs/wasm/index.html
+          python3 tools/patch_newgame.py docs/wasm/katago-b10gpu.html
+          sed -i 's/engine-worker-v33.js?v=37/engine-worker-v33.js?v=38/' docs/wasm/katago-b10gpu.html
+          sed -i 's/katago-b10gpu.html?v=37/katago-b10gpu.html?v=38/' docs/wasm/index.html
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add docs/wasm/dist/katago.js docs/wasm/dist/katago.wasm docs/wasm/dist/katago.worker.js docs/wasm/katago-b10gpu.html docs/wasm/index.html docs/wasm/engine-worker-v33.js docs/wasm/gpu-worker-b10-port.js tools/patch_katago_sab.js 2>/dev/null || true
-          git diff --cached --quiet || git commit -m 'build: default 6s search for 30pct winrate'
+          git add docs/wasm/dist/katago.js docs/wasm/dist/katago.wasm docs/wasm/dist/katago.worker.js docs/wasm/katago-b10gpu.html docs/wasm/index.html docs/wasm/engine-worker-v33.js docs/wasm/gpu-worker-b10-port.js tools/patch_katago_sab.js tools/patch_newgame.py 2>/dev/null || true
+          git diff --cached --quiet || git commit -m 'fix: reset search worker on new game'
           git push
 
       - name: Upload WASM artifact
