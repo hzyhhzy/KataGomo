@@ -1,0 +1,47 @@
+name: Publish b10 Gomoku WebGPU page
+
+on:
+  push:
+    paths:
+      - '.github/trigger-b10gpu'
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+
+      - name: Download b10 Gomoku GPU model
+        run: |
+          curl -fL --retry 3 'https://aka.doubaocdn.com/s/qNbEL518dg' -o docs/wasm/dist/model.b10gomoku.json
+          curl -fL --retry 3 'https://aka.doubaocdn.com/s/ljoV4Wk821' -o docs/wasm/dist/model.b10gomoku.f16.bin.gz
+          ls -lh docs/wasm/dist/model.b10gomoku.*
+
+      - name: Build b10 GPU page and workers
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('docs/wasm/b18.html').read_text()
+          s=s.replace('tworule_20x_b18.bin.gz','b10_freestyle15x.bin.gz')
+          s=s.replace('下载权重 0 / 93 MB','下载权重 0 / 6 MB')
+          s=s.replace("new Worker('engine-worker.js?v=26')", "new Worker('engine-worker-b10gpu.js?v=20261213')")
+          s=s.replace("modelIsText: false, nnWorker: ''", "modelIsText: false, nnWorker: ''")
+          Path('docs/wasm/b10gpu.html').write_text(s)
+          w=Path('docs/wasm/engine-worker.js').read_text()
+          w=w.replace("new Worker('gpu-worker.js?v=26')", "new Worker('gpu-worker-b10gomoku.js?v=20261213')")
+          Path('docs/wasm/engine-worker-b10gpu.js').write_text(w)
+          g=Path('docs/wasm/gpu-worker.js').read_text()
+          g=g.replace('./dist/model.json','./dist/model.b10gomoku.json').replace('./dist/model.f16.bin.gz','./dist/model.b10gomoku.f16.bin.gz')
+          Path('docs/wasm/gpu-worker-b10gomoku.js').write_text(g)
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/b10gpu.html docs/wasm/engine-worker-b10gpu.js docs/wasm/gpu-worker-b10gomoku.js docs/wasm/dist/model.b10gomoku.json docs/wasm/dist/model.b10gomoku.f16.bin.gz
+          git commit -m 'feat: b10 freestyle15x WebGPU page' || true
+          git push
