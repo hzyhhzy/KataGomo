@@ -1,0 +1,38 @@
+name: Restore stable b10 pages
+
+on:
+  push:
+    paths:
+      - '.github/trigger-b10restore'
+
+permissions:
+  contents: write
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          b=Path('docs/wasm/b10gpu.html')
+          s=b.read_text().replace("nnWorker: 'onnx'","nnWorker: ''").replace('engine-worker-b10gpu.js?v=20261213w','engine-worker-b10gpu.js?v=20261213s')
+          b.write_text(s)
+          e=Path('docs/wasm/engine-worker-b10gpu.js')
+          e.write_text(e.read_text().replace('onnx-worker-freestyle15x.js?v=20261213c','onnx-worker.js?v=20261212nano4'))
+          # remove COI boot from eigen page (it breaks Emscripten pthread init)
+          p=Path('docs/wasm/b10eigen.html')
+          t=p.read_text()
+          import re
+          t=re.sub(r"<script>\s*if\(!crossOriginIsolated[\s\S]*?</script>\n?",'',t)
+          t=t.replace("navigator.serviceWorker.register('./coi-serviceworker.js')","void 0")
+          p.write_text(t)
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/b10gpu.html docs/wasm/engine-worker-b10gpu.js docs/wasm/b10eigen.html
+          git commit -m 'fix: restore stable b10 pages' || true
+          git push
