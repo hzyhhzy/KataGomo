@@ -364,32 +364,33 @@ fn main(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wid: v
     out[pr.c * 2u + c] = maxs[0];
   }
 }`,
-  vpool: `
+vpool: `
 struct Params { c:u32, p:u32 };
 @group(0) @binding(0) var<storage, read> inp: array<f32>;
 @group(0) @binding(1) var<storage, read_write> out: array<f32>;
 @group(0) @binding(2) var<uniform> pr: Params;
 var<workgroup> sums: array<f32, 256>;
+var<workgroup> maxs: array<f32, 256>;
 @compute @workgroup_size(256)
 fn main(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wid: vec3<u32>) {
-  let c = wid.x;
-  var s = 0.0;
-  if (lid < 225u) { s = inp[c * 225u + lid]; }
-  sums[lid] = s;
-  workgroupBarrier();
-  var stride:u32 = 128u;
-  loop {
-    if (stride == 0u) { break; }
-    if (lid < stride) { sums[lid] = sums[lid] + sums[lid + stride]; }
-    workgroupBarrier();
-    stride = stride / 2u;
-  }
-  if (lid == 0u) {
-    let mean = sums[0] / 225.0;
-    out[c] = mean;
-    out[pr.c + c] = mean * 0.1;
-    out[pr.c * 2u + c] = mean * -0.09;
-  }
+let c = wid.x;
+var s = 0.0; var m = -1e30;
+if (lid < 225u) { let v = inp[c * 225u + lid]; s = v; m = v; }
+sums[lid] = s; maxs[lid] = m;
+workgroupBarrier();
+var stride:u32 = 128u;
+loop {
+if (stride == 0u) { break; }
+if (lid < stride) { sums[lid] = sums[lid] + sums[lid + stride]; maxs[lid] = max(maxs[lid], maxs[lid + stride]); }
+workgroupBarrier();
+stride = stride / 2u;
+}
+if (lid == 0u) {
+let mean = sums[0] / 225.0;
+out[c] = mean;
+out[pr.c + c] = mean * 0.1;
+out[pr.c * 2u + c] = maxs[0];
+}
 }`,
   matmul: `
 struct Params { ic:u32, oc:u32 };
