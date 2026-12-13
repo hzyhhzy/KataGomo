@@ -1,0 +1,43 @@
+name: debug batch policy
+on:
+  push:
+    paths:
+      - .github/trigger-dpol
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: patch
+        run: |
+          python3 - <<'PY'
+          p='docs/wasm/gpu-worker-b10gomoku-v2.js'
+          s=open(p,encoding='utf-8').read()
+          old='    probOut(j.outPolicy,j.outValue);'
+          new='    try{if(!self.__dpol||self.__dpol<8){self.__dpol=(self.__dpol||0)+1;console.info("[dpol]",j.slot,j.outPolicy[0],j.outPolicy[1],j.outValue[0]);}}catch(e){}\n'+old
+          s=s.replace(old,new,1)
+          open(p,'w',encoding='utf-8').write(s)
+          h='docs/wasm/b10gpu.html'
+          t=open(h,encoding='utf-8').read()
+          t=t.replace('gpu-worker-b10gomoku-v2.js?v=v3a','gpu-worker-b10gomoku-v2.js?v=v3c')
+          open(h,'w',encoding='utf-8').write(t)
+          e='docs/wasm/engine-worker-b10gomoku-v2.js'
+          u=open(e,encoding='utf-8').read()
+          u=u.replace('gpu-worker-b10gomoku-v2.js?v=v3a','gpu-worker-b10gomoku-v2.js?v=v3c')
+          u=u.replace('gpu-worker-b10-port-fix-gomoku-v2.js?v=v3a','gpu-worker-b10-port-fix-gomoku-v2.js?v=v3c')
+          open(e,'w',encoding='utf-8').write(u)
+          f='docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js'
+          v=open(f,encoding='utf-8').read().replace('gpu-worker-b10gomoku-v2.js?v=v3a','gpu-worker-b10gomoku-v2.js?v=v3c')
+          open(f,'w',encoding='utf-8').write(v)
+          PY
+      - name: commit
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add docs/wasm/gpu-worker-b10gomoku-v2.js docs/wasm/engine-worker-b10gomoku-v2.js docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js docs/wasm/b10gpu.html
+          git commit -m "debug: batch policy output" || true
+          git push origin HEAD:Gom2024
