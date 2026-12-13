@@ -630,6 +630,8 @@ async function readTensor(name, c, p, slot) {
   return out;
 }
 
+function softmaxProb(a){let m=-Infinity;for(const x of a){if(x>m)m=x;}let sum=0;for(let i=0;i<a.length;i++){a[i]=Math.exp(a[i]-m);sum+=a[i];}for(let i=0;i<a.length;i++)a[i]/=sum;}
+function probOut(pol,val){softmaxProb(pol);softmaxProb(val);}
 async function runEval(spatial, global, outPolicy, outValue, slot) {
   if (slot === undefined) slot = 0;
   const inp = getTensor('spatial', 22, P, slot);
@@ -656,6 +658,7 @@ async function runEval(spatial, global, outPolicy, outValue, slot) {
   GPU.staging[slot].unmap();
   outPolicy.set(f32.subarray(0, P));
   outValue.set(f32.subarray(P, P + 3));
+  probOut(outPolicy,outValue);
 }
 
 // --- batched forward: group up to BATCH_MAX independent evals into one compute pass ---
@@ -730,6 +733,7 @@ async function runEvalBatch(jobs) {
     GPU.staging[j.slot].unmap();
     j.outPolicy.set(f32.subarray(0, P));
     j.outValue.set(f32.subarray(P, P + 3));
+    probOut(j.outPolicy,j.outValue);
   }));
   GPU.batches = (GPU.batches || 0) + 1;
   GPU.batchJobs = (GPU.batchJobs || 0) + n;
