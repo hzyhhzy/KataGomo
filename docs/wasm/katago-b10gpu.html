@@ -1154,7 +1154,7 @@ body.debug .debug-bar{display:flex}
     $('thinking').classList.remove('show');
     S.ready = false;
     $('loadMask').classList.add('show');
-    worker = new Worker('engine-worker-v33.js?v=37');
+    worker = new Worker('engine-worker-v33.js?v=38');
     let buf = S.modelBuffer || null;
     if (!buf) {
       setLoad('正在装载 KataGomo', '下载权重 0 / 14 MB', 5);
@@ -1281,11 +1281,21 @@ body.debug .debug-bar{display:flex}
 
   // ---------- new/seek/undo ----------
   function resetBoard() {
+    const wasThinking = S.thinking;
     S.moves = []; S.cursor = 0; S.redo = []; S.gameOver = false;
     S.thinking = false; $('thinking').classList.remove('show');
     S.last = null; S.hint = null; S.bestline = ''; S.evalLast = null;
     S.clock = {1: 0, 2: 0}; S.turnStart = Date.now(); S.turn = 1;
     S.req++;
+    // If a search is still running, terminate its worker before starting the
+    // next game. Otherwise the pending C++ genmove blocks the worker queue and
+    // the next game's request never gets an answer (search hangs forever).
+    if (wasThinking && worker) {
+      S.ready = false;
+      try { worker.terminate(); } catch (_) {}
+      worker = null;
+      initWorker();
+    }
     $('visits').textContent = '—'; $('winrate').textContent = '—'; $('thinkTime').textContent = '—'; $('nps').textContent = '—';
     S.chart = [{i: 0, win: .5, label: '开局'}];
     updateAll();
