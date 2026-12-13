@@ -26,6 +26,11 @@ jobs:
           if [ ! -s tools/patch_katago_sab.js ]; then curl -fsSL 'https://aka.doubaocdn.com/s/Qq4ieMD1gB' -o tools/patch_katago_sab.js; fi
           grep -n 'kg_wasm_gpu_get_output' cpp/neuralnet/nneval.cpp cpp/neuralnet/eigenbackend.cpp | head -5
 
+      - name: Fix wasm exports
+        run: |
+          sed -i "s/,'_kg_set_gpu_enabled'//" cpp/CMakeLists.txt
+          grep -n 'EXPORTED_FUNCTIONS' cpp/CMakeLists.txt
+
       - name: Setup Emscripten
         uses: mymindstorm/setup-emsdk@v14
         with:
