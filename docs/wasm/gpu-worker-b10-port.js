@@ -558,9 +558,9 @@ function prepareOps(slot) {
 }
 
 const P = 225;
-const SLOTS = 8;
-const BATCH_MAX = 8;   // encode up to 4 evals into one pass/submit
-const BATCH_WAIT_MS = 1;
+const SLOTS = 16;
+const BATCH_MAX = 16;   // encode up to 4 evals into one pass/submit
+const BATCH_WAIT_MS = 2;
 let DUMMY_SCALE = null, DUMMY_BIAS = null;
 const GPU = {
   device:null, adapter:null, meta:null, raw:null,
@@ -757,7 +757,7 @@ async function runShared(msg) {
   const ctrl = new Int32Array(msg.ctrlSab ? msg.ctrlSab : (WASM_F32 ? WASM_F32.buffer : msg.buffer), msg.ctrl, 1);
   try {
     if (!GPU.ready || !WASM_F32) throw new Error('gpu wasm not ready');
-    const n = Math.max(1, Math.min(8, msg.batch || 1));
+    const n = Math.max(1, Math.min(16, msg.batch || 1));
     const spOff = msg.spatial >> 2;
     const glOff = msg.global >> 2;
     const polOff = msg.policy >> 2;
