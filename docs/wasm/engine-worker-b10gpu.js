@@ -46,7 +46,7 @@ self.onmessage=async(e)=>{
           await new Promise((res,rej)=>{
             const tm=setTimeout(()=>rej(new Error('GPU init timeout')),120000);
             gpuWorker.onmessage=(ev)=>{
-              console.log('[gpu]',ev.data.type,ev.data.text||'');
+              console.log('[gpu]',ev.data.type,JSON.stringify(ev.data).slice(0,260));
               if(ev.data.type==='ready'){clearTimeout(tm);res();}
               else if(ev.data.type==='error'){clearTimeout(tm);rej(new Error(ev.data.error));}
               else if(ev.data.type==='gpu-debug'||ev.data.type==='bench'){postMessage(ev.data);}
