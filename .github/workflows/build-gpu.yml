@@ -1,0 +1,87 @@
+name: Build KataGomo GPU WASM
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/trigger-gpu'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout Gom2024
+        uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+
+      - name: Install patched neuralnet sources
+        run: |
+          curl -fsSL 'https://aka.doubaocdn.com/s/6IK4b3jH6L' -o cpp/neuralnet/nneval.cpp
+          curl -fsSL 'https://aka.doubaocdn.com/s/9NAPaHAM3D' -o cpp/neuralnet/eigenbackend.cpp
+          if [ ! -s tools/patch_katago_sab.js ]; then curl -fsSL 'https://aka.doubaocdn.com/s/Qq4ieMD1gB' -o tools/patch_katago_sab.js; fi
+          grep -n 'kg_wasm_gpu_get_output' cpp/neuralnet/nneval.cpp cpp/neuralnet/eigenbackend.cpp | head -5
+
+      - name: Setup Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 3.1.64
+
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libeigen3-dev
+
+      - name: Patch search limits
+        run: |
+          if [ -f tools/patch_search_limits.py ]; then python3 tools/patch_search_limits.py; fi
+
+      - name: Configure
+        run: |
+          emcmake cmake -S cpp -B build-wasm \
+            -DUSE_BACKEND=EIGEN \
+            -DNO_GIT_REVISION=1 \
+            -DBUILD_DISTRIBUTED=0 \
+            -DUSE_AVX2=0 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_FLAGS="-O3 -flto" \
+            -DCMAKE_C_FLAGS="-O3 -flto" \
+            -DEIGEN3_INCLUDE_DIRS=/usr/include/eigen3
+
+      - name: Build
+        run: cmake --build build-wasm --target katago -j2
+
+      - name: Prepare dist
+        run: |
+          mkdir -p wasm-dist
+          cp -v build-wasm/katago.js wasm-dist/ 2>/dev/null || true
+          cp -v build-wasm/katago.wasm wasm-dist/ 2>/dev/null || true
+          cp -v build-wasm/katago.worker.js wasm-dist/ 2>/dev/null || true
+          ls -lh wasm-dist
+
+      - name: Patch SAB bridge
+        run: node tools/patch_katago_sab.js wasm-dist/katago.js
+
+      - name: Publish to Pages dist/gpu
+        run: |
+          if [ ! -f wasm-dist/katago.wasm ]; then echo 'missing wasm'; exit 1; fi
+          mkdir -p docs/wasm/dist/gpu
+          cp wasm-dist/katago.js docs/wasm/dist/gpu/katago.js
+          cp wasm-dist/katago.wasm docs/wasm/dist/gpu/katago.wasm
+          if [ -f wasm-dist/katago.worker.js ]; then cp wasm-dist/katago.worker.js docs/wasm/dist/gpu/katago.worker.js; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/dist/gpu
+          git diff --cached --quiet || git commit -m 'build: publish GPU-enabled WASM'
+          git push
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: katagomo-gpu-wasm
+          path: wasm-dist
+          if-no-files-found: error
