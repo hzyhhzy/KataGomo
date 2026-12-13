@@ -1,0 +1,45 @@
+name: Softmax v2 GPU outputs
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/trigger-v2-softmax'
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: Patch worker
+        run: |
+          python3 - <<'PY'
+          import io
+          p='docs/wasm/gpu-worker-b10gomoku-v2.js'
+          s=io.open(p,encoding='utf-8').read()
+          helper="""function softmaxProb(a){let m=-Infinity;for(const x of a){if(x>m)m=x;}let sum=0;for(let i=0;i<a.length;i++){a[i]=Math.exp(a[i]-m);sum+=a[i];}for(let i=0;i<a.length;i++)a[i]/=sum;}\nfunction probOut(pol,val){softmaxProb(pol);softmaxProb(val);}\n"""
+          anchor='async function runEval(spatial, global, outPolicy, outValue, slot) {'
+          assert anchor in s
+          s=s.replace(anchor,helper+anchor,1)
+          s=s.replace("outPolicy.set(f32.subarray(0, P));\n  outValue.set(f32.subarray(P, P + 3));","outPolicy.set(f32.subarray(0, P));\n  outValue.set(f32.subarray(P, P + 3));\n  probOut(outPolicy,outValue);",1)
+          s=s.replace("j.outPolicy.set(f32.subarray(0, P));\n    j.outValue.set(f32.subarray(P, P + 3));","j.outPolicy.set(f32.subarray(0, P));\n    j.outValue.set(f32.subarray(P, P + 3));\n    probOut(j.outPolicy,j.outValue);",1)
+          io.open(p,'w',encoding='utf-8').write(s)
+          print('softmax', s.count('probOut('))
+          PY
+          grep -n 'probOut' docs/wasm/gpu-worker-b10gomoku-v2.js | head
+      - name: Bump worker URL
+        run: |
+          sed -i 's/gpu-worker-b10gomoku-v2.js?v=v2/gpu-worker-b10gomoku-v2.js?v=v2c/g' docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js
+          grep -n 'gpu-worker-b10gomoku-v2' docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js
+      - name: Commit
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/gpu-worker-b10gomoku-v2.js docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js
+          git diff --cached --quiet || git commit -m 'fix: softmax GPU policy and value before search'
+          git push
