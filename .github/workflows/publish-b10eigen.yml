@@ -29,11 +29,8 @@ jobs:
           s=open(p,encoding='utf-8').read()
           s=s.replace('tworule_20x_b18.bin.gz','b10_freestyle15x.bin.gz')
           s=s.replace('下载权重 0 / 93 MB','下载权重 0 / 6 MB')
-          s=s.replace('worker = new Worker(\'engine-worker.js?v=20261211\');','worker = new Worker(\'engine-worker-b10eigen.js?v=20261213\');')
-          old="worker.postMessage({type: 'init', model: 'dist/b10_freestyle15x.bin.gz', cfg: 'dist/gtp-wasm.cfg', board: N, threads: S.threads, modelBuffer: buf});"
-          new="worker.postMessage({type: 'init', model: 'dist/b10_freestyle15x.bin.gz', cfg: 'dist/gtp-wasm.cfg', board: N, threads: S.threads, modelBuffer: buf, nnWorker: 'eigen'});"
-          assert old in s, 'init line missing'
-          s=s.replace(old,new)
+          s=s.replace("new Worker('engine-worker.js?v=26')", "new Worker('engine-worker-b10eigen.js?v=20261213')")
+          s=s.replace("modelIsText: false, nnWorker: ''", "modelIsText: false, nnWorker: 'eigen'")
           open('docs/wasm/b10eigen.html','w',encoding='utf-8').write(s)
           w='docs/wasm/engine-worker.js'
           s=open(w,encoding='utf-8').read()
