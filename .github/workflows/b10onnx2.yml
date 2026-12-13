@@ -1,0 +1,33 @@
+name: Use ONNX wasm for b10
+
+on:
+  push:
+    paths:
+      - '.github/trigger-b10onnx2'
+
+permissions:
+  contents: write
+
+jobs:
+  onnx:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('docs/wasm/onnx-worker-freestyle15x.js')
+          s=p.read_text().replace("executionProviders: ['webgpu','wasm']","executionProviders: ['wasm']")
+          p.write_text(s)
+          h=Path('docs/wasm/engine-worker-b10gpu.js')
+          h.write_text(h.read_text().replace('onnx-worker-freestyle15x.js?v=20261213a','onnx-worker-freestyle15x.js?v=20261213b').replace('120000','300000'))
+          b=Path('docs/wasm/b10gpu.html')
+          b.write_text(b.read_text().replace('engine-worker-b10gpu.js?v=20261213t','engine-worker-b10gpu.js?v=20261213u'))
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/onnx-worker-freestyle15x.js docs/wasm/engine-worker-b10gpu.js docs/wasm/b10gpu.html
+          git commit -m 'test: onnx wasm batch worker' || true
+          git push
