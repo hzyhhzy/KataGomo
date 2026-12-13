@@ -662,7 +662,7 @@ body.debug .debug-bar{display:flex}
 (() => {
   if (!window.crossOriginIsolated && 'serviceWorker' in navigator) {
     navigator.serviceWorker.addEventListener('controllerchange', () => location.reload());
-    void 0.then((reg) => {
+    Promise.resolve().then((reg) => {
       if (reg.installing) reg.installing.addEventListener('statechange', (e) => {
         if (e.target.state === 'activated' && !navigator.serviceWorker.controller) location.reload();
       });
@@ -1154,7 +1154,7 @@ body.debug .debug-bar{display:flex}
     $('thinking').classList.remove('show');
     S.ready = false;
     $('loadMask').classList.add('show');
-    worker = new Worker('engine-worker-b10gomoku-sab.js?v=sab1');
+    worker = new Worker('engine-worker-b10gomoku-sab.js?v=sab2');
     let buf = S.modelBuffer || null;
     if (!buf) {
       setLoad('正在装载 KataGomo', '下载权重 0 / 6 MB', 5);

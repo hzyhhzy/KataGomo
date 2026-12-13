@@ -662,7 +662,7 @@ body.debug .debug-bar{display:flex}
 (() => {
   if (!window.crossOriginIsolated && 'serviceWorker' in navigator) {
     navigator.serviceWorker.addEventListener('controllerchange', () => location.reload());
-    void 0.then((reg) => {
+    Promise.resolve().then((reg) => {
       if (reg.installing) reg.installing.addEventListener('statechange', (e) => {
         if (e.target.state === 'activated' && !navigator.serviceWorker.controller) location.reload();
       });
