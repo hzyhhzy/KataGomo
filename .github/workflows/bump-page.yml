@@ -1,0 +1,21 @@
+name: bump page
+on:
+  push:
+    paths:
+      - .github/trigger-bump
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/bump_page.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add docs/wasm/b10gpu.html
+          git commit -m "page: bump v3n" || true
+          git push origin HEAD:Gom2024
