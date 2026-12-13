@@ -1,0 +1,48 @@
+name: Port old SAB engine to b10 gomoku
+
+on:
+  push:
+    paths:
+      - '.github/trigger-b10sab'
+
+permissions:
+  contents: write
+
+jobs:
+  sab:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import urllib.request
+          base='https://nana-smy.github.io/KataGomo/wasm/'
+          def get(u): return urllib.request.urlopen(base+u).read().decode()
+          # old SAB engine, retarget GPU worker
+          e=get('engine-worker-v33.js?v=38')
+          e=e.replace('gpu-worker-b10-port-fix.js?v=fix2','gpu-worker-b10-port-fix-gomoku.js?v=sab1')
+          e=e.replace("importScripts('dist/katago.js?v=sab4')","importScripts('dist/katago.js?v=sab4')")
+          Path('docs/wasm/engine-worker-b10gomoku-sab.js').write_text(e)
+          # old port worker, retarget model files
+          g=get('gpu-worker-b10-port.js?v=8')
+          g=g.replace("./dist/model.b10.json","./dist/model.b10gomoku.json")
+          g=g.replace("./dist/model.b10.f16.bin.gz","./dist/model.b10gomoku.f16.bin.gz")
+          g=g.replace("GH + 'model.b10.f16.bin.gz'","GH + 'model.b10gomoku.f16.bin.gz'")
+          g=g.replace("GH + 'model.b10.json'","GH + 'model.b10gomoku.json'")
+          Path('docs/wasm/gpu-worker-b10gomoku-port.js').write_text(g)
+          Path('docs/wasm/gpu-worker-b10-port-fix-gomoku.js').write_text("importScripts('gpu-worker-b10gomoku-port.js?v=sab1');\nself.GPU_IN = 4;\nself.SP_STRIDE = 22*225;\nself.GL_STRIDE = 39;\nself.POL_STRIDE = 225;\nself.VAL_STRIDE = 3;\n")
+          # page: old SAB engine + gpu-b10 branch
+          p=Path('docs/wasm/b10gpu.html'); s=p.read_text()
+          s=s.replace('engine-worker-b10gpu.js?v=20261213x','engine-worker-b10gomoku-sab.js?v=sab1')
+          s=s.replace("nnWorker: ''","nnWorker: 'gpu-b10'")
+          s=s.replace('首次需要下载约 93MB 权重','首次需要下载约 6MB 权重')
+          p.write_text(s)
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/engine-worker-b10gomoku-sab.js docs/wasm/gpu-worker-b10gomoku-port.js docs/wasm/gpu-worker-b10-port-fix-gomoku.js docs/wasm/b10gpu.html
+          git commit -m 'feat: port old SAB engine to b10 gomoku' || true
+          git push
