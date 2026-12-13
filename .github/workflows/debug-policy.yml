@@ -1,0 +1,38 @@
+name: Debug engine policy
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/trigger-pol-debug'
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: |
+          python3 - <<'PY'
+          import io
+          p='docs/wasm/engine-worker-b10gomoku-v2.js'
+          s=io.open(p,encoding='utf-8').read()
+          s=s.replace("const nb = Math.max(1, Math.min(MAXB, n|0));","const nb = Math.max(1, Math.min(MAXB, n|0)); LAST_N=nb;",1)
+          old="const raw=M.ccall('kg_genmove','string',['string','number','number','number'],[d.moves||'',d.color||2,Number(d.seconds)||3,apply]);"
+          new=old+"\n      try{const nb=LAST_N||1; const polOff=GPU_IN+SP_STRIDE*nb+GL_STRIDE*nb; let aa=[]; for(let i=0;i<225;i++)aa.push([F32[polOff+i],i]); aa.sort((a,b)=>b[0]-a[0]); console.log('[pol]',JSON.stringify(aa.slice(0,8)));}catch(e){console.log('[polerr]',String(e));}"
+          assert old in s
+          s=s.replace(old,new,1)
+          s=s.replace("let gpuWorker=null","let LAST_N=1, gpuWorker=null",1)
+          io.open(p,'w',encoding='utf-8').write(s)
+          print('patched', s.count('[pol]'))
+          PY
+          sed -i 's/engine-worker-b10gomoku-v2.js?v=v2c/engine-worker-b10gomoku-v2.js?v=v2d/' docs/wasm/b10gpu.html
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/engine-worker-b10gomoku-v2.js docs/wasm/b10gpu.html
+          git diff --cached --quiet || git commit -m 'debug: log top policy indices'
+          git push
