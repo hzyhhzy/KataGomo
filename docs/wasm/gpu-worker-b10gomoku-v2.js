@@ -780,6 +780,14 @@ async function runShared(msg) {
       jobs.push(requestEval({spatial, global, outPolicy, outValue}));
     }
     await Promise.all(jobs);
+    if (F32 && msg.policy !== undefined) {
+      const po = GPU_IN + SP_STRIDE*n + GL_STRIDE*n;
+      const vo = po + POL_STRIDE*n;
+      for (let i=0;i<n;i++) {
+        for (let k=0;k<225;k++) F32[po+i*225+k] = jobs[i].outPolicy[k];
+        for (let k=0;k<3;k++) F32[vo+i*3+k] = jobs[i].outValue[k];
+      }
+    }
     if(self.__pN<=4)self.postMessage({type:'gpu-debug',text:'port out '+WASM_F32[polOff]+','+WASM_F32[valOff]});
     Atomics.or(ctrl, 0, 1 << ((msg.seq || 0) & 31));
     Atomics.notify(ctrl, 0);
