@@ -637,7 +637,7 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
           <div class="metric"><span>Visits</span><b id="visits">—</b></div>
           <div class="metric"><span>Winrate</span><b id="winrate">—</b></div>
           <div class="metric"><span>Time</span><b id="thinkTime">—</b></div>
-          <div class="metric"><span>Threads</span><b id="threads">16</b></div>
+          <div class="metric"><span>Threads</span><b id="threads">8</b></div>
         </div>
         <div class="thinking" id="thinking"><span class="spinner"></span><span>KataGomo 正在搜索…</span></div>
         <div class="eng-pv"><em>最佳线</em><span id="bestline">等待分析</span></div>
@@ -683,12 +683,12 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
 
   const S = {
     moves: [], cursor: 0, redo: [], human: 1, ai: 2, turn: 1,
-    seconds: 10, thinking: false, ready: false, gameOver: false,
+    seconds: 12, thinking: false, ready: false, gameOver: false,
     last: null, hint: null, req: 0, rule: 'freestyle',
     showNumbers: true, showCoords: true, showForbidden: false,
     showClock: true, showLog: false, showAnalysis: true,
     clock: {1: 0, 2: 0}, turnStart: Date.now(), backend: 'EIGEN',
-    threads: 16, style: 'normal', level: 3, editMode: false, workerGen: 0,
+    threads: 8, style: 'normal', level: 3, editMode: false, workerGen: 0,
     chart: [], evalLast: null, bestline: '', hoverMove: null,
     chartHover: null
   };
@@ -1162,7 +1162,7 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
     $('thinking').classList.remove('show');
     S.ready = false;
     $('loadMask').classList.add('show');
-    worker = new Worker('engine-worker-b10gomoku-v2.js?v=v3b');
+    worker = new Worker('engine-worker-b10gomoku-v2.js?v=v3e');
     let buf = S.modelBuffer || null;
     if (!buf) {
       setLoad('正在装载 KataGomo', '下载权重 0 / 6 MB', 5);
@@ -1398,7 +1398,7 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
   }
   function settingsHTML() {
     return '<div class="set-note">引擎设置会影响下一次搜索；线程数修改后需要重新装载引擎。</div>' +
-      '<div class="set-row"><span class="label">每步限时</span>' + modalSeg('seconds', [[1, '1s'], [1.5, '1.5s'], [3, '3s'], [6, '6s'], [10, '10s']]) + '</div>' +
+      '<div class="set-row"><span class="label">每步限时</span>' + modalSeg('seconds', [[1, '1s'], [1.5, '1.5s'], [3, '3s'], [6, '6s'], [10, '10s'], [15, '15s']]) + '</div>' +
       '<div class="set-row"><span class="label">线程数</span>' + modalSeg('threads', [[4, '4'], [8, '8'], [12, '12'], [16, '16']]) + '</div>' +
       '<div class="set-row"><span class="label">棋力预设</span>' + modalSeg('level', [[1, '快'], [3, '标准'], [5, '慢']]) + '</div>' +
       '<div class="set-row"><span class="label">棋风</span>' + modalSeg('style', [['rash', '冒进'], ['normal', '均衡'], ['cautious', '谨慎']]) + '</div>' +
