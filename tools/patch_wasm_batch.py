@@ -15,7 +15,7 @@ new = """    if(isKilled)
     //WASM scheduler: let a few more search threads enqueue before taking the batch.
     //Without this window, the server grabs one or two rows and the GPU stays half-idle.
     if(m_currentResultBufsLen < maxNumRows && m_currentResultBufsIdx == m_oldestResultBufsIdx) {
-      auto batchDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3);
+      auto batchDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1);
       while(m_currentResultBufsLen < maxNumRows && m_currentResultBufsIdx == m_oldestResultBufsIdx && !isKilled) {
         if(serverWaitingForBatchStart.wait_until(lock, batchDeadline) == std::cv_status::timeout)
           break;
