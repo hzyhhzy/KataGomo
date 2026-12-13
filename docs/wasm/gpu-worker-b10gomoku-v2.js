@@ -734,6 +734,7 @@ async function runEvalBatch(jobs) {
     GPU.staging[j.slot].unmap();
     j.outPolicy.set(f32.subarray(0, P));
     j.outValue.set(f32.subarray(P, P + 3));
+    try{if(!self.__dpol||self.__dpol<8){self.__dpol=(self.__dpol||0)+1;console.info("[dpol]",j.slot,j.outPolicy[0],j.outPolicy[1],j.outValue[0]);}}catch(e){}
     probOut(j.outPolicy,j.outValue);
   }));
   GPU.batches = (GPU.batches || 0) + 1;
