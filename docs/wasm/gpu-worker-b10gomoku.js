@@ -484,11 +484,11 @@ function prepareOps(slot) {
       const out = getTensor(op.out, op.cout, op.p || P);
       const w = getWeight(op.w);
       const ub = uniform([op.cin, op.cout, op.k, op.pad || 0, op.acc ? 1 : 0, op.p || P]);
-      const bg = bindGroup('convT64x32', [
+      const bg = bindGroup('conv', [
         {binding:0, resource:{buffer:inp}}, {binding:1, resource:{buffer:w}},
         {binding:2, resource:{buffer:out}}, {binding:3, resource:{buffer:ub}}
       ]);
-      GPU.prepared[slot].push({kind:'convT64x32', bg, x:Math.ceil(op.cout/64), y:Math.ceil((op.p||P)/32)});
+      GPU.prepared[slot].push({kind:'conv', bg, x:Math.ceil(op.cout/16), y:Math.ceil((op.p||P)/16)});
     } else if (op.op === 'norm') {
       const c = op.c, p = op.p || P;
       const inp = getTensor(op.in, c, p);
