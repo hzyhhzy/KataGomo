@@ -1,0 +1,38 @@
+name: Use batched b10 port worker
+
+on:
+  push:
+    paths:
+      - '.github/trigger-b10gpu-port'
+
+permissions:
+  contents: write
+
+jobs:
+  port:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: |
+          cp docs/wasm/gpu-worker-b10-port.js docs/wasm/gpu-worker-b10gomoku.js
+          sed -i 's/model\.b10\.json/model.b10gomoku.json/g; s/model\.b10\.f16\.bin\.gz/model.b10gomoku.f16.bin.gz/g' docs/wasm/gpu-worker-b10gomoku.js
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('docs/wasm/engine-worker-b10gpu.js')
+          s=p.read_text()
+          old='gpu-worker-b10gomoku.js?v=20261213'
+          assert old in s, s[:100]
+          p.write_text(s.replace(old,'gpu-worker-b10gomoku.js?v=20261213p'))
+          h=Path('docs/wasm/b10gpu.html')
+          s=h.read_text()
+          old='engine-worker-b10gpu.js?v=20261213c'
+          assert old in s
+          h.write_text(s.replace(old,'engine-worker-b10gpu.js?v=20261213p'))
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/gpu-worker-b10gomoku.js docs/wasm/engine-worker-b10gpu.js docs/wasm/b10gpu.html
+          git commit -m 'feat: batched b10 port worker' || true
+          git push
