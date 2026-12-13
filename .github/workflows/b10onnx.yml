@@ -1,0 +1,42 @@
+name: Publish b10 ONNX WebGPU worker
+
+on:
+  push:
+    paths:
+      - '.github/trigger-b10onnx'
+
+permissions:
+  contents: write
+
+jobs:
+  onnx:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import urllib.request
+          src='https://nana-smy.github.io/KataGomo/wasm/onnx-worker.js?v=20261212nano4'
+          s=urllib.request.urlopen(src).read().decode()
+          s=s.replace('./dist/models/nano.sim.onnx','./dist/models/freestyle15x.onnx')
+          s=s.replace("executionProviders: ['wasm']","executionProviders: ['webgpu','wasm']")
+          s=s.replace('ORT WASM session ready','ORT session ready')
+          s=s.replace('WASM session failed','ORT session failed')
+          Path('docs/wasm/onnx-worker-freestyle15x.js').write_text(s)
+          h=Path('docs/wasm/engine-worker-b10gpu.js')
+          t=h.read_text().replace("gpu-worker-b10gomoku.js?v=20261213s","gpu-worker-b10gomoku.js?v=20261213s")
+          t=t.replace("onnx-worker.js?v=20261212nano4","onnx-worker-freestyle15x.js?v=20261213a")
+          h.write_text(t)
+          b=Path('docs/wasm/b10gpu.html')
+          u=b.read_text().replace("nnWorker: ''","nnWorker: 'onnx'")
+          u=u.replace('engine-worker-b10gpu.js?v=20261213s','engine-worker-b10gpu.js?v=20261213t')
+          b.write_text(u)
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/onnx-worker-freestyle15x.js docs/wasm/engine-worker-b10gpu.js docs/wasm/b10gpu.html
+          git commit -m 'feat: b10 freestyle ONNX WebGPU worker' || true
+          git push
