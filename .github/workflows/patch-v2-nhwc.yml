@@ -1,0 +1,39 @@
+name: Patch v2 engine NHWC input
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/trigger-v2-nhwc'
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: Patch transposition
+        run: |
+          python3 - <<'PY'
+          import io
+          p='docs/wasm/engine-worker-b10gomoku-v2.js'
+          s=io.open(p,encoding='utf-8').read()
+          old="F32.set(M.HEAPF32.subarray(spatialPtr>>2,(spatialPtr>>2)+SP_STRIDE*nb),GPU_IN);"
+          new="const sp0=spatialPtr>>2; for(let bi=0;bi<nb;bi++){for(let pp=0;pp<225;pp++){for(let cc=0;cc<22;cc++){F32[GPU_IN+bi*SP_STRIDE+cc*225+pp]=M.HEAPF32[sp0+bi*SP_STRIDE+pp*22+cc];}}}"
+          assert old in s, 'old line missing'
+          s=s.replace(old,new)
+          io.open(p,'w',encoding='utf-8').write(s)
+          print('patched')
+          PY
+          grep -n 'const sp0' docs/wasm/engine-worker-b10gomoku-v2.js
+      - name: Commit
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/engine-worker-b10gomoku-v2.js
+          git diff --cached --quiet || git commit -m 'fix: convert NHWC engine input to NCHW for GPU model'
+          git push
