@@ -1162,7 +1162,7 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
     $('thinking').classList.remove('show');
     S.ready = false;
     $('loadMask').classList.add('show');
-    worker = new Worker('engine-worker-b10gomoku-sab.js?v=gpu1');
+    worker = new Worker('engine-worker-b10gomoku-v2.js?v=v2');
     let buf = S.modelBuffer || null;
     if (!buf) {
       setLoad('正在装载 KataGomo', '下载权重 0 / 6 MB', 5);
@@ -1261,8 +1261,8 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
       const d = e.data;
       if (d.type === 'ready') {
         S.ready = true; S.backend = d.backend || 'EIGEN';
-        $('nnBadge').textContent = S.backend === 'ONNX' ? 'NANO' : (S.backend === 'WEBGPU' ? 'WEBGPU' : 'EIGEN');
-        $('nnBadge').classList.toggle('live', S.backend === 'ONNX' || S.backend === 'WEBGPU');
+        $('nnBadge').textContent = S.backend === 'ONNX' ? 'NANO' : (S.backend.indexOf('WEBGPU') === 0 ? 'WEBGPU' : 'EIGEN');
+        $('nnBadge').classList.toggle('live', S.backend === 'ONNX' || S.backend.indexOf('WEBGPU') === 0);
         $('engineBadgeText').textContent = '引擎就绪';
         $('engineBadge').classList.add('live');
         $('loadMask').classList.remove('show');
@@ -1491,7 +1491,7 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
       case 'toggle-analysis': S.showAnalysis = !S.showAnalysis; updateEngineCard(); break;
       case 'lang': toast('当前界面语言：简体中文'); break;
       case 'settings': openModal('引擎设置', settingsHTML()); break;
-      case 'resource': openModal('资源与线程', '<div class="about-box">后端：<b>' + (S.backend === 'WEBGPU' ? 'WebGPU' : 'Eigen CPU') + '</b><br>线程：<b>' + S.threads + '</b><br>模型：b18c384n · 15×15<br><br>WebGPU 可用时神经网络在 GPU 上执行；否则使用 WASM Eigen。线程数越高需要越多内存，4GB 内存设备建议保持 4。</div><div class="modal-actions"><button class="btn primary wide" data-act="close">知道了</button></div>'); break;
+      case 'resource': openModal('资源与线程', '<div class="about-box">后端：<b>' + (S.backend.indexOf('WEBGPU') === 0 ? 'WebGPU' : 'Eigen CPU') + '</b><br>线程：<b>' + S.threads + '</b><br>模型：b18c384n · 15×15<br><br>WebGPU 可用时神经网络在 GPU 上执行；否则使用 WASM Eigen。线程数越高需要越多内存，4GB 内存设备建议保持 4。</div><div class="modal-actions"><button class="btn primary wide" data-act="close">知道了</button></div>'); break;
       case 'hotkeys': openModal('快捷键', '<div class="about-box"><b>← / →</b> 前一步 / 后一步<br><b>U</b> 悔棋<br><b>R</b> 新局<br><b>Enter</b> 引擎提示<br><b>空格</b> 停止/继续回放</div><div class="modal-actions"><button class="btn primary wide" data-act="close">知道了</button></div>'); break;
       case 'hint': askEngine('hint'); break;
       case 'undo': undo(); break;
