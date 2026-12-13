@@ -42,9 +42,9 @@ self.onmessage=async(e)=>{
       postMessage({type:'progress',pct:d.modelBuffer?88:2,text:'启动神经网络后端…'});
       if(navigator.gpu){
         try{
-          gpuWorker=new Worker(d.nnWorker==='onnx'?'onnx-worker-freestyle15x.js?v=20261213a':(d.nnWorker==='gpu-b10'?'gpu-worker-b10.js?v=20261213a':'gpu-worker-b10gomoku.js?v=20261213s'));
+          gpuWorker=new Worker(d.nnWorker==='onnx'?'onnx-worker-freestyle15x.js?v=20261213b':(d.nnWorker==='gpu-b10'?'gpu-worker-b10.js?v=20261213a':'gpu-worker-b10gomoku.js?v=20261213s'));
           await new Promise((res,rej)=>{
-            const tm=setTimeout(()=>rej(new Error('GPU init timeout')),120000);
+            const tm=setTimeout(()=>rej(new Error('GPU init timeout')),300000);
             gpuWorker.onmessage=(ev)=>{
               console.log('[gpu]',ev.data.type,JSON.stringify(ev.data).slice(0,260));
               if(ev.data.type==='ready'){clearTimeout(tm);res();}
