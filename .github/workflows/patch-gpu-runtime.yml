@@ -1,0 +1,46 @@
+name: Patch GPU runtime page
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/trigger-gpu-runtime'
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: Patch worker and page
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('docs/wasm/engine-worker-b10gomoku-sab.js')
+          s=p.read_text()
+          s=s.replace("importScripts('dist/katago.js?v=sab4');","importScripts('dist/gpu/katago.js?v=gpu1');")
+          s=s.replace("const KB='20261212sab4';","const KB='gpu1';")
+          s=s.replace("new URL('dist/katago.js?v='+KB,self.location.href).href","new URL('dist/gpu/katago.js?v='+KB,self.location.href).href")
+          s=s.replace("new URL('dist/'+f+'?v='+KB,self.location.href).href","new URL((f==='katago.wasm'?'dist/gpu/':'dist/')+f+'?v='+KB,self.location.href).href")
+          s=s.replace("M.ccall('kg_set_gpu_enabled','number',['number'],[GPUReady?1:0]);","/* removed kg_set_gpu_enabled */")
+          p.write_text(s)
+          q=Path('docs/wasm/b10gpu.html')
+          h=q.read_text()
+          h=h.replace('engine-worker-b10gomoku-sab.js?v=sab2','engine-worker-b10gomoku-sab.js?v=gpu1')
+          h=h.replace('const TOTAL = B10 ? 14466254 : 97489810, N = B10 ? 0 : 8;','const TOTAL = B10 ? 14466254 : 6185764, N = B10 ? 0 : 0;')
+          h=h.replace("get('b18')","get('b10gomoku')").replace("put(v, 'b18')","put(v, 'b10gomoku')")
+          q.write_text(h)
+          print('patched')
+          PY
+          grep -n 'dist/gpu\|kg_set_gpu_enabled\|TOTAL = B10' docs/wasm/engine-worker-b10gomoku-sab.js docs/wasm/b10gpu.html | head -10
+      - name: Commit and push
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/engine-worker-b10gomoku-sab.js docs/wasm/b10gpu.html
+          git diff --cached --quiet || git commit -m 'fix: use GPU wasm in gomoku worker and 6MB model cache'
+          git push
