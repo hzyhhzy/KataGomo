@@ -578,7 +578,7 @@ body.debug .debug-bar{display:flex}
           <div class="loadMask show" id="loadMask"><div class="loadBox">
             <div class="loadTitle"><span class="spinner"></span><span id="loadTitle">正在装载 KataGomo</span></div>
             <div class="bar"><i id="loadBar"></i></div>
-            <div class="loadSub" id="loadSub">首次需要下载约 93MB 权重，之后会由浏览器缓存。</div>
+            <div class="loadSub" id="loadSub">首次需要下载约 6MB 权重，之后会由浏览器缓存。</div>
           </div></div>
         </div>
         <div class="boardFoot"><span>落子 <b id="moveCountFoot">0</b></span><span id="turnSub">点击棋盘落子</span></div>
@@ -1154,7 +1154,7 @@ body.debug .debug-bar{display:flex}
     $('thinking').classList.remove('show');
     S.ready = false;
     $('loadMask').classList.add('show');
-    worker = new Worker('engine-worker-b10gpu.js?v=20261213x');
+    worker = new Worker('engine-worker-b10gomoku-sab.js?v=sab1');
     let buf = S.modelBuffer || null;
     if (!buf) {
       setLoad('正在装载 KataGomo', '下载权重 0 / 6 MB', 5);
@@ -1276,7 +1276,7 @@ body.debug .debug-bar{display:flex}
       if (d.type === 'result') onEngineResult(d);
     };
     worker.onerror = e => { appendLog('WORKER ' + (e.message || 'error')); setStatus('Worker 错误：' + (e.message || 'unknown')); };
-    worker.postMessage({type: 'init', model: 'dist/b10_freestyle15x.bin.gz', cfg: 'dist/gtp-wasm.cfg', board: N, threads: S.threads, modelBuffer: S.modelBuffer, modelIsText: false, nnWorker: ''});
+    worker.postMessage({type: 'init', model: 'dist/b10_freestyle15x.bin.gz', cfg: 'dist/gtp-wasm.cfg', board: N, threads: S.threads, modelBuffer: S.modelBuffer, modelIsText: false, nnWorker: 'gpu-b10'});
   }
 
   // ---------- new/seek/undo ----------
