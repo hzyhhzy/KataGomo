@@ -1,0 +1,37 @@
+name: debug gpu output
+on:
+  push:
+    paths:
+      - .github/trigger-gpuout
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: patch
+        run: |
+          python3 - <<'PY'
+          p='docs/wasm/engine-worker-b10gomoku-v2.js'
+          s=open(p,encoding='utf-8').read()
+          old='M.HEAPF32.set(F32.subarray(polOff,polOff+POL_STRIDE*nb),policyPtr>>2);'
+          new=old+" try{if(!self.__polLog||self.__polLog<5){self.__polLog=(self.__polLog||0)+1;console.info('[gpuout]',F32[polOff],F32[polOff+1],M.HEAPF32[policyPtr>>2],M.HEAPF32[(policyPtr>>2)+1]);}}catch(e){}"
+          s=s.replace(old,new)
+          s=s.replace("console.log('[pol]'","console.info('[pol]'")
+          s=s.replace('engine-worker-b10gomoku-v2.js?v=v3a','engine-worker-b10gomoku-v2.js?v=v3b')
+          open(p,'w',encoding='utf-8').write(s)
+          b='docs/wasm/b10gpu.html'
+          t=open(b,encoding='utf-8').read()
+          t=t.replace('engine-worker-b10gomoku-v2.js?v=v3a','engine-worker-b10gomoku-v2.js?v=v3b')
+          open(b,'w',encoding='utf-8').write(t)
+          PY
+      - name: commit
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add docs/wasm/engine-worker-b10gomoku-v2.js docs/wasm/b10gpu.html
+          git commit -m "debug: gpu policy output" || true
+          git push origin HEAD:Gom2024
