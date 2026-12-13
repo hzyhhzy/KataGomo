@@ -1,0 +1,30 @@
+name: Deploy Gomoku v2 engine worker
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/trigger-gomoku-v2-engine'
+
+permissions:
+  contents: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: Make engine worker v2
+        run: |
+          cp docs/wasm/engine-worker-b10gomoku-sab.js docs/wasm/engine-worker-b10gomoku-v2.js
+          sed -i "s#gpu-worker-b10-port-fix-gomoku.js?v=sab1#gpu-worker-b10-port-fix-gomoku-v2.js?v=v2#" docs/wasm/engine-worker-b10gomoku-v2.js
+          grep -n 'gpu-worker-b10' docs/wasm/engine-worker-b10gomoku-v2.js
+      - name: Commit
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/engine-worker-b10gomoku-v2.js
+          git diff --cached --quiet || git commit -m 'feat: add v2 gomoku engine worker'
+          git push
