@@ -1,0 +1,39 @@
+name: Patch b10gpu page to v2
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/trigger-b10gpu-v2'
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: Patch page
+        run: |
+          python3 - <<'PY'
+          import io
+          p='docs/wasm/b10gpu.html'
+          s=io.open(p,encoding='utf-8').read()
+          s=s.replace("engine-worker-b10gomoku-sab.js?v=gpu1","engine-worker-b10gomoku-v2.js?v=v2")
+          s=s.replace("S.backend === 'ONNX' ? 'NANO' : (S.backend === 'WEBGPU' ? 'WEBGPU' : 'EIGEN')","S.backend === 'ONNX' ? 'NANO' : (S.backend.indexOf('WEBGPU') === 0 ? 'WEBGPU' : 'EIGEN')")
+          s=s.replace("S.backend === 'ONNX' || S.backend === 'WEBGPU'","S.backend === 'ONNX' || S.backend.indexOf('WEBGPU') === 0")
+          s=s.replace("S.backend === 'WEBGPU' ? 'WebGPU' : 'Eigen CPU'","S.backend.indexOf('WEBGPU') === 0 ? 'WebGPU' : 'Eigen CPU'")
+          io.open(p,'w',encoding='utf-8').write(s)
+          print('worker v2', 'engine-worker-b10gomoku-v2.js?v=v2' in s)
+          PY
+          grep -n 'engine-worker-b10gomoku\|indexOf..WEBGPU' docs/wasm/b10gpu.html | head -10
+      - name: Commit
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/b10gpu.html
+          git diff --cached --quiet || git commit -m 'fix: b10gpu page uses v2 engine and shows GPU backend'
+          git push
