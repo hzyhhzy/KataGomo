@@ -1,0 +1,45 @@
+name: debug tensor read
+on:
+  push:
+    paths:
+      - .github/trigger-read
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: patch
+        run: |
+          python3 - <<'PY'
+          p='docs/wasm/gpu-worker-b10gomoku-v2.js'
+          s=open(p,encoding='utf-8').read()
+          anchor="    } else if (msg.type === 'batchbench') {"
+          add="""    } else if (msg.type === 'debugread') {
+      const a=await readTensor(msg.name,msg.c,msg.p,0);
+      let mn=1e9,mx=-1e9; for(const v of a){ if(v<mn)mn=v; if(v>mx)mx=v; }
+      self.postMessage({type:'debugread',name:msg.name,min:mn,max:mx,first:Array.from(a.slice(0,8))});
+"""
+          s=s.replace(anchor,add+anchor)
+          open(p,'w',encoding='utf-8').write(s)
+          e='docs/wasm/engine-worker-b10gomoku-v2.js'
+          u=open(e,encoding='utf-8').read()
+          u=u.replace('gpu-worker-b10gomoku-v2.js?v=v3e','gpu-worker-b10gomoku-v2.js?v=v3g')
+          open(e,'w',encoding='utf-8').write(u)
+          f='docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js'
+          v=open(f,encoding='utf-8').read().replace('gpu-worker-b10gomoku-v2.js?v=v3e','gpu-worker-b10gomoku-v2.js?v=v3g')
+          open(f,'w',encoding='utf-8').write(v)
+          h='docs/wasm/b10gpu.html'
+          t=open(h,encoding='utf-8').read().replace('gpu-worker-b10gomoku-v2.js?v=v3e','gpu-worker-b10gomoku-v2.js?v=v3g').replace('engine-worker-b10gomoku-v2.js?v=v3e','engine-worker-b10gomoku-v2.js?v=v3g')
+          open(h,'w',encoding='utf-8').write(t)
+          PY
+      - name: commit
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add docs/wasm/gpu-worker-b10gomoku-v2.js docs/wasm/engine-worker-b10gomoku-v2.js docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js docs/wasm/b10gpu.html
+          git commit -m "debug: tensor read" || true
+          git push origin HEAD:Gom2024
