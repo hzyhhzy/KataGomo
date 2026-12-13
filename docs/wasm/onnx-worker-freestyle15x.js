@@ -15,7 +15,7 @@ async function initModel() {
   ort.env.logLevel = 'error';
   const url = new URL('./dist/models/freestyle15x.onnx', self.location.href).href;
   try {
-    session = await ort.InferenceSession.create(url, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+    session = await ort.InferenceSession.create(url, { executionProviders: ['webgpu','wasm'], graphOptimizationLevel: 'all' });
     log('ORT session ready, threads=' + ort.env.wasm.numThreads);
   } catch (e) {
     log('ORT session failed: ' + (e && e.message || e));
