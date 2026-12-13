@@ -21,7 +21,7 @@ self.kgGpuEval=function(spatialPtr,globalPtr,n,policyPtr,valuePtr){
     gpuWorker.postMessage({type:'eval',batch:nb});
     const r=Atomics.wait(CTRL,2,0,180000);
     if(r==='timed-out'||Atomics.load(CTRL,2)!==1){return 0;}
-    M.HEAPF32.set(F32.subarray(polOff,polOff+POL_STRIDE*nb),policyPtr>>2);
+    M.HEAPF32.set(F32.subarray(polOff,polOff+POL_STRIDE*nb),policyPtr>>2); try{if(!self.__polLog||self.__polLog<5){self.__polLog=(self.__polLog||0)+1;console.info('[gpuout]',F32[polOff],F32[polOff+1],M.HEAPF32[policyPtr>>2],M.HEAPF32[(policyPtr>>2)+1]);}}catch(e){}
     M.HEAPF32.set(F32.subarray(valOff,valOff+VAL_STRIDE*nb),valuePtr>>2);
     return 1;
   } finally {
@@ -86,7 +86,7 @@ self.onmessage=async(e)=>{
       const t0=performance.now();
       const apply=d.type==='genmove'?1:0;
       const raw=M.ccall('kg_genmove','string',['string','number','number','number'],[d.moves||'',d.color||2,Number(d.seconds)||3,apply]);
-      try{const nb=LAST_N||1; const polOff=GPU_IN+SP_STRIDE*nb+GL_STRIDE*nb; let aa=[]; for(let i=0;i<225;i++)aa.push([F32[polOff+i],i]); aa.sort((a,b)=>b[0]-a[0]); console.log('[pol]',JSON.stringify(aa.slice(0,8)));}catch(e){console.log('[polerr]',String(e));}
+      try{const nb=LAST_N||1; const polOff=GPU_IN+SP_STRIDE*nb+GL_STRIDE*nb; let aa=[]; for(let i=0;i<225;i++)aa.push([F32[polOff+i],i]); aa.sort((a,b)=>b[0]-a[0]); console.info('[pol]',JSON.stringify(aa.slice(0,8)));}catch(e){console.log('[polerr]',String(e));}
       try{postMessage({type:'progress',pct:95,text:'sab3='+Atomics.load(CTRL,3)});}catch(e){}
       let result;try{result=JSON.parse(raw);}catch(e){result={error:'bad result '+raw};}
       result.req=d.req;result.kind=d.type==='hint'?'hint':'move';result.elapsed=Math.round(performance.now()-t0);
