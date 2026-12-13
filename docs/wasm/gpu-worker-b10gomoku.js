@@ -561,6 +561,12 @@ const P = 225;
 const SLOTS = 16;
 const BATCH_MAX = 16;   // encode up to 4 evals into one pass/submit
 const BATCH_WAIT_MS = 2;
+const MAXB = 16;
+const GPU_IN = 4;
+const SP_STRIDE = 22*225;
+const GL_STRIDE = 39;
+const POL_STRIDE = 225;
+const VAL_STRIDE = 3;
 let DUMMY_SCALE = null, DUMMY_BIAS = null;
 const GPU = {
   device:null, adapter:null, meta:null, raw:null,
