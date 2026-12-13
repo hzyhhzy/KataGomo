@@ -1,0 +1,38 @@
+name: Remove COI service worker
+
+on:
+  push:
+    paths:
+      - '.github/trigger-b10uncoi'
+
+permissions:
+  contents: write
+
+jobs:
+  uncoi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: |
+          cat > docs/wasm/coi-serviceworker.js <<'JS'
+          self.addEventListener('install', e => self.skipWaiting());
+          self.addEventListener('activate', e => e.waitUntil(self.registration.unregister()));
+          JS
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          for name in ['b10gpu.html','b10eigen.html']:
+            p=Path('docs/wasm')/name
+            s=p.read_text()
+            s=re.sub(r"<script>\s*if\(!crossOriginIsolated[\s\S]*?</script>\n?",'',s)
+            s=s.replace("navigator.serviceWorker.register('./coi-serviceworker.js')","void 0")
+            p.write_text(s)
+          b=Path('docs/wasm/b10gpu.html'); b.write_text(b.read_text().replace('engine-worker-b10gpu.js?v=20261213s','engine-worker-b10gpu.js?v=20261213x'))
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/coi-serviceworker.js docs/wasm/b10gpu.html docs/wasm/b10eigen.html
+          git commit -m 'fix: remove COI service worker' || true
+          git push
