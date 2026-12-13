@@ -1,4 +1,4 @@
-importScripts('dist/katago.js?v=batch16');
+importScripts('dist/katago.js?v=sab4');
 let M=null, ready=false, board=15;
 let gpuWorker=null, gpuSAB=null, GPUReady=false, SAB=null, CTRL=null, F32=null;
 const GPU_IN=4, MAXB=16;
@@ -8,7 +8,6 @@ function cstr(s){const p=M._malloc(s.length*3+8);M.HEAPU8.set([...enc.encode(s),
 self.kgGpuEval=function(spatialPtr,globalPtr,n,policyPtr,valuePtr){
   if(!GPUReady||!CTRL||!M) return 0;
   if(n>1 && !self._loggedBatch){self._loggedBatch=1;console.log('[kg] batch n='+n);}
-  // serialize the synchronous bridge; C++ search threads block here
   while(Atomics.compareExchange(CTRL,0,0,1)!==0){
     if(Atomics.wait(CTRL,0,1,20)==='timed-out'){}
   }
@@ -39,7 +38,7 @@ self.onmessage=async(e)=>{
       postMessage({type:'progress',pct:d.modelBuffer?88:2,text:'启动神经网络后端…'});
       if(navigator.gpu){
         try{
-          gpuWorker=new Worker(d.nnWorker==='onnx'?'onnx-worker.js?v=20261212nano4':(d.nnWorker==='gpu-b10'?'gpu-worker-b10-port.js?v=16':'gpu-worker.js?v=20261212b10'));
+          gpuWorker=new Worker(d.nnWorker==='onnx'?'onnx-worker.js?v=20261212nano4':(d.nnWorker==='gpu-b10'?'gpu-worker-b10-port.js?v=8':'gpu-worker.js?v=20261212b10'));
           await new Promise((res,rej)=>{
             const tm=setTimeout(()=>rej(new Error('GPU init timeout')),120000);
             gpuWorker.onmessage=(ev)=>{
@@ -69,16 +68,15 @@ self.onmessage=async(e)=>{
         mb=new Uint8Array(got);let o=0;for(const c of chunks){mb.set(c,o);o+=c.length;}
       }
       postMessage({type:'progress',pct:d.modelBuffer?92:88,text:'配置运行时…'});
-      const KB='20261213batch16';
+      const KB='20261212sab4';
       const cfg=await (await fetch(d.cfg+'?v='+KB)).text();
       M=await createKataGo({kgGpuSAB:gpuSAB,kgGpuCtrl:8,mainScriptUrlOrBlob:new URL('dist/katago.js?v='+KB,self.location.href).href,locateFile:f=>new URL('dist/'+f+'?v='+KB,self.location.href).href,print:m=>console.log('[kata]',m),printErr:m=>console.error('[kata]',m)});
       const mpath=d.modelIsText?'/model.txt.gz':'/model.bin.gz';
       M.__kgGpuSAB=gpuSAB; M.kgGpuCtrl=8; M.__kgGpuWorker=gpuWorker; self.__kgGpuSAB=gpuSAB; self.__kgGpuWorker=gpuWorker;try{postMessage({type:'progress',pct:95,text:'mainSAB='+(M.__kgGpuSAB?1:0)+' ctor='+(typeof createKataGo)});}catch(e){}
       M.FS.writeFile(mpath,mb);M.FS.writeFile('/gtp.cfg',cfg);
       postMessage({type:'progress',pct:94,text:'加载搜索基线模型…'});
-      const rc=M.ccall('kg_init','number',['string','string','number','number'],[mpath,'/gtp.cfg',board,Math.min(16,Math.max(1,Number(d.threads)||16))]);
+      const rc=M.ccall('kg_init','number',['string','string','number','number'],[mpath,'/gtp.cfg',board,Math.min(8,Math.max(1,Number(d.threads)||8))]);
       if(rc!==0){postMessage({type:'error',error:M.ccall('kg_last_error','string',[],[])});return;}
-      
       if(GPUReady && gpuWorker) gpuWorker.postMessage({type:'wasm', buffer:M.HEAPF32.buffer});
       M.kgGpuEval=self.kgGpuEval; M.ccall('kg_set_gpu_enabled','number',['number'],[GPUReady?1:0]);
       setInterval(()=>{try{postMessage({type:'progress',pct:95,text:'ack='+(M.__kgSabAck||0)});}catch(e){}},500);ready=true;postMessage({type:'ready',backend:GPUReady?(d.nnWorker==='onnx'?'ONNX':(d.nnWorker==='gpu-b10'?'WEBGPU-B10':'WEBGPU')):'EIGEN'});return;
@@ -97,11 +95,4 @@ self.onmessage=async(e)=>{
     }
   }catch(err){postMessage({type:'error',error:String(err&&err.stack||err)});}
 };
-
-
-
-
-
-
-
 
