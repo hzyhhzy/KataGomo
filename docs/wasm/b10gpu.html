@@ -1162,7 +1162,7 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
     $('thinking').classList.remove('show');
     S.ready = false;
     $('loadMask').classList.add('show');
-    worker = new Worker('engine-worker-b10gomoku-sab.js?v=sab2');
+    worker = new Worker('engine-worker-b10gomoku-sab.js?v=gpu1');
     let buf = S.modelBuffer || null;
     if (!buf) {
       setLoad('正在装载 KataGomo', '下载权重 0 / 6 MB', 5);
@@ -1173,7 +1173,7 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
         const CDN = 'https://ghfast.top/' + RAW;
         const CDN_DIRECT = 'dist/model-chunks/';
         const SINGLE = B10 ? 'https://ghfast.top/https://raw.githubusercontent.com/nana-smy/KataGomo/Gom2024/docs/wasm/dist/b10.txt.gz' : 'https://ghfast.top/https://raw.githubusercontent.com/nana-smy/KataGomo/Gom2024/docs/wasm/dist/b10_freestyle15x.bin.gz';
-        const TOTAL = B10 ? 14466254 : 97489810, N = B10 ? 0 : 8;
+        const TOTAL = B10 ? 14466254 : 6185764, N = B10 ? 0 : 0;
         const isLocal = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
         const idbOpen = () => new Promise(res => {
           const r = indexedDB.open('kg-model', 1);
@@ -1184,13 +1184,13 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
         const idbGet = async () => {
           const db = await idbOpen(); if (!db) return null;
           return await new Promise(res => {
-            const q = db.transaction('blobs', 'readonly').objectStore('blobs').get('b18');
+            const q = db.transaction('blobs', 'readonly').objectStore('blobs').get('b10gomoku');
             q.onsuccess = () => res(q.result || null); q.onerror = () => res(null);
           });
         };
         const idbPut = async v => {
           const db = await idbOpen(); if (!db) return;
-          try { db.transaction('blobs', 'readwrite').objectStore('blobs').put(v, 'b18'); } catch (_) {}
+          try { db.transaction('blobs', 'readwrite').objectStore('blobs').put(v, 'b10gomoku'); } catch (_) {}
         };
         let buf = null;
         if (!isLocal) {

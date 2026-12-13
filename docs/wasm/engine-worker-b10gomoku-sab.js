@@ -1,4 +1,4 @@
-importScripts('dist/katago.js?v=sab4');
+importScripts('dist/gpu/katago.js?v=gpu1');
 let M=null, ready=false, board=15;
 let gpuWorker=null, gpuSAB=null, GPUReady=false, SAB=null, CTRL=null, F32=null;
 const GPU_IN=4, MAXB=16;
@@ -68,9 +68,9 @@ self.onmessage=async(e)=>{
         mb=new Uint8Array(got);let o=0;for(const c of chunks){mb.set(c,o);o+=c.length;}
       }
       postMessage({type:'progress',pct:d.modelBuffer?92:88,text:'配置运行时…'});
-      const KB='20261212sab4';
+      const KB='gpu1';
       const cfg=await (await fetch(d.cfg+'?v='+KB)).text();
-      M=await createKataGo({kgGpuSAB:gpuSAB,kgGpuCtrl:8,mainScriptUrlOrBlob:new URL('dist/katago.js?v='+KB,self.location.href).href,locateFile:f=>new URL('dist/'+f+'?v='+KB,self.location.href).href,print:m=>console.log('[kata]',m),printErr:m=>console.error('[kata]',m)});
+      M=await createKataGo({kgGpuSAB:gpuSAB,kgGpuCtrl:8,mainScriptUrlOrBlob:new URL('dist/gpu/katago.js?v='+KB,self.location.href).href,locateFile:f=>new URL((f==='katago.wasm'?'dist/gpu/':'dist/')+f+'?v='+KB,self.location.href).href,print:m=>console.log('[kata]',m),printErr:m=>console.error('[kata]',m)});
       const mpath=d.modelIsText?'/model.txt.gz':'/model.bin.gz';
       M.__kgGpuSAB=gpuSAB; M.kgGpuCtrl=8; M.__kgGpuWorker=gpuWorker; self.__kgGpuSAB=gpuSAB; self.__kgGpuWorker=gpuWorker;try{postMessage({type:'progress',pct:95,text:'mainSAB='+(M.__kgGpuSAB?1:0)+' ctor='+(typeof createKataGo)});}catch(e){}
       M.FS.writeFile(mpath,mb);M.FS.writeFile('/gtp.cfg',cfg);
@@ -78,7 +78,7 @@ self.onmessage=async(e)=>{
       const rc=M.ccall('kg_init','number',['string','string','number','number'],[mpath,'/gtp.cfg',board,Math.min(16,Math.max(1,Number(d.threads)||8))]);
       if(rc!==0){postMessage({type:'error',error:M.ccall('kg_last_error','string',[],[])});return;}
       if(GPUReady && gpuWorker) gpuWorker.postMessage({type:'wasm', buffer:M.HEAPF32.buffer});
-      M.kgGpuEval=self.kgGpuEval; M.ccall('kg_set_gpu_enabled','number',['number'],[GPUReady?1:0]);
+      M.kgGpuEval=self.kgGpuEval; /* removed kg_set_gpu_enabled */
       setInterval(()=>{try{postMessage({type:'progress',pct:95,text:'ack='+(M.__kgSabAck||0)});}catch(e){}},500);ready=true;postMessage({type:'ready',backend:GPUReady?(d.nnWorker==='onnx'?'ONNX':(d.nnWorker==='gpu-b10'?'WEBGPU-B10':'WEBGPU')):'EIGEN'});return;
     }
     if(d.type==='genmove'||d.type==='hint'){
