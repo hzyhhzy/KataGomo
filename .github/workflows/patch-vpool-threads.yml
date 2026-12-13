@@ -1,0 +1,79 @@
+name: patch vpool and threads
+on:
+  push:
+    paths:
+      - .github/trigger-vpool
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: patch files
+        run: |
+          python3 - <<'PY'
+          import re, io
+          p='docs/wasm/b10gpu.html'
+          s=open(p,encoding='utf-8').read()
+          s=s.replace('seconds: 1.5','seconds: 10')
+          s=s.replace('threads: 8, style:','threads: 16, style:')
+          s=s.replace('<b id="threads">8</b>','<b id="threads">16</b>')
+          s=s.replace("modalSeg('threads', [[4, '4'], [6, '6'], [8, '8']])","modalSeg('threads', [[4, '4'], [8, '8'], [12, '12'], [16, '16']])")
+          s=s.replace('模型：b18c384n · 15×15','模型：b10c128n · 15×15')
+          s=s.replace('engine-worker-b10gomoku-v2.js?v=v2d','engine-worker-b10gomoku-v2.js?v=v3a')
+          open(p,'w',encoding='utf-8').write(s)
+          e='docs/wasm/engine-worker-b10gomoku-v2.js'
+          s=open(e,encoding='utf-8').read()
+          s=s.replace('gpu-worker-b10gomoku-v2.js?v=v2d','gpu-worker-b10gomoku-v2.js?v=v3a')
+          s=s.replace('gpu-worker-b10-port-fix-gomoku-v2.js?v=v2d','gpu-worker-b10-port-fix-gomoku-v2.js?v=v3a')
+          open(e,'w',encoding='utf-8').write(s)
+          pf='docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js'
+          if __import__('os').path.exists(pf):
+              s=open(pf,encoding='utf-8').read()
+              s=s.replace('gpu-worker-b10gomoku-v2.js?v=v2d','gpu-worker-b10gomoku-v2.js?v=v3a')
+              open(pf,'w',encoding='utf-8').write(s)
+          w='docs/wasm/gpu-worker-b10gomoku-v2.js'
+          s=open(w,encoding='utf-8').read()
+          new='''  vpool: `
+          struct Params { c:u32, p:u32 };
+          @group(0) @binding(0) var<storage, read> inp: array<f32>;
+          @group(0) @binding(1) var<storage, read_write> out: array<f32>;
+          @group(0) @binding(2) var<uniform> pr: Params;
+          var<workgroup> sums: array<f32, 256>;
+          var<workgroup> maxs: array<f32, 256>;
+          @compute @workgroup_size(256)
+          fn main(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wid: vec3<u32>) {
+            let c = wid.x;
+            var s = 0.0; var m = -1e30;
+            if (lid < 225u) { let v = inp[c * 225u + lid]; s = v; m = v; }
+            sums[lid] = s; maxs[lid] = m;
+            workgroupBarrier();
+            var stride:u32 = 128u;
+            loop {
+              if (stride == 0u) { break; }
+              if (lid < stride) { sums[lid] = sums[lid] + sums[lid + stride]; maxs[lid] = max(maxs[lid], maxs[lid + stride]); }
+              workgroupBarrier();
+              stride = stride / 2u;
+            }
+            if (lid == 0u) {
+              let mean = sums[0] / 225.0;
+              out[c] = mean;
+              out[pr.c + c] = mean * 0.1;
+              out[pr.c * 2u + c] = maxs[0];
+            }
+          }`,
+          '''
+          new='\n'.join(x.strip() for x in new.splitlines())+'\n'
+          s=re.sub(r'  vpool: `[\s\S]*?`,\n', new, s, count=1)
+          open(w,'w',encoding='utf-8').write(s)
+          PY
+      - name: commit
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add docs/wasm/b10gpu.html docs/wasm/engine-worker-b10gomoku-v2.js docs/wasm/gpu-worker-b10gomoku-v2.js docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js
+          git commit -m "patch: vpool max global, 16 threads, 10s, v3a cache bust" || true
+          git push origin HEAD:Gom2024
