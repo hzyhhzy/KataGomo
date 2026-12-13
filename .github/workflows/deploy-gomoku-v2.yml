@@ -1,0 +1,35 @@
+name: Deploy Gomoku v2 GPU model
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/trigger-gomoku-v2'
+
+permissions:
+  contents: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: Fetch model and make v2 worker
+        run: |
+          curl -fsSL 'https://aka.doubaocdn.com/s/7CQKwlmMW0' -o docs/wasm/dist/model.b10gomoku2.json
+          curl -fsSL 'https://aka.doubaocdn.com/s/uNgOjaMS4i' -o docs/wasm/dist/model.b10gomoku2.f16.bin.gz
+          cp docs/wasm/gpu-worker-b10gomoku-port.js docs/wasm/gpu-worker-b10gomoku-v2.js
+          sed -i 's/model\.b10gomoku\.json/model.b10gomoku2.json/g; s/model\.b10gomoku\.f16\.bin\.gz/model.b10gomoku2.f16.bin.gz/g' docs/wasm/gpu-worker-b10gomoku-v2.js
+          cp docs/wasm/gpu-worker-b10-port-fix-gomoku.js docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js
+          sed -i "s/gpu-worker-b10gomoku-port.js?v=sab1/gpu-worker-b10gomoku-v2.js?v=v2/" docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js
+          ls -lh docs/wasm/dist/model.b10gomoku2*
+          grep -n 'model.b10gomoku2' docs/wasm/gpu-worker-b10gomoku-v2.js | head -5
+      - name: Commit
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/dist/model.b10gomoku2.json docs/wasm/dist/model.b10gomoku2.f16.bin.gz docs/wasm/gpu-worker-b10gomoku-v2.js docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js
+          git diff --cached --quiet || git commit -m 'feat: add complete b10 gomoku GPU model v2'
+          git push
