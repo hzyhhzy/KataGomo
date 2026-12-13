@@ -1,0 +1,46 @@
+name: tune time and threads
+on:
+  push:
+    paths:
+      - .github/trigger-tune
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: patch
+        run: |
+          python3 - <<'PY'
+          p='docs/wasm/b10gpu.html'
+          s=open(p,encoding='utf-8').read()
+          s=s.replace('seconds: 10,','seconds: 12,')
+          s=s.replace('threads: 16, style:','threads: 8, style:')
+          s=s.replace('<b id="threads">16</b>','<b id="threads">8</b>')
+          s=s.replace("[10, '10s']]","[10, '10s'], [15, '15s']]")
+          s=s.replace('engine-worker-b10gomoku-v2.js?v=v3b','engine-worker-b10gomoku-v2.js?v=v3e')
+          s=s.replace('gpu-worker-b10gomoku-v2.js?v=v3a','gpu-worker-b10gomoku-v2.js?v=v3e')
+          open(p,'w',encoding='utf-8').write(s)
+          e='docs/wasm/engine-worker-b10gomoku-v2.js'
+          u=open(e,encoding='utf-8').read()
+          u=u.replace('gpu-worker-b10gomoku-v2.js?v=v3a','gpu-worker-b10gomoku-v2.js?v=v3e')
+          u=u.replace('gpu-worker-b10gomoku-v2.js?v=v3c','gpu-worker-b10gomoku-v2.js?v=v3e')
+          u=u.replace('gpu-worker-b10-port-fix-gomoku-v2.js?v=v3a','gpu-worker-b10-port-fix-gomoku-v2.js?v=v3e')
+          u=u.replace('gpu-worker-b10-port-fix-gomoku-v2.js?v=v3c','gpu-worker-b10-port-fix-gomoku-v2.js?v=v3e')
+          open(e,'w',encoding='utf-8').write(u)
+          f='docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js'
+          v=open(f,encoding='utf-8').read()
+          v=v.replace('gpu-worker-b10gomoku-v2.js?v=v3a','gpu-worker-b10gomoku-v2.js?v=v3e')
+          v=v.replace('gpu-worker-b10gomoku-v2.js?v=v3c','gpu-worker-b10gomoku-v2.js?v=v3e')
+          open(f,'w',encoding='utf-8').write(v)
+          PY
+      - name: commit
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add docs/wasm/b10gpu.html docs/wasm/engine-worker-b10gomoku-v2.js docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js
+          git commit -m "tune: 12s, 8 threads, 15s option" || true
+          git push origin HEAD:Gom2024
