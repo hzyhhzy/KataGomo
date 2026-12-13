@@ -30,5 +30,11 @@ new = '''  function resetBoard() {
 
 if old not in s:
     raise SystemExit('resetBoard pattern not found')
-p.write_text(s.replace(old, new, 1), encoding='utf-8')
+s = s.replace(old, new, 1)
+s = s.replace(
+    'window.KG = {S, seek, newGame, loadSGF, toSGF, applyMove};',
+    'window.KG = {S, seek, newGame, loadSGF, toSGF, applyMove, maybeAI, askEngine};',
+    1,
+)
+p.write_text(s, encoding='utf-8')
 print('patched newGame worker reset:', p)
