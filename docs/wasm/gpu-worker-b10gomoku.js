@@ -558,10 +558,10 @@ function prepareOps(slot) {
 }
 
 const P = 225;
-const SLOTS = 16;
-const BATCH_MAX = 16;   // encode up to 4 evals into one pass/submit
+const SLOTS = 4;
+const BATCH_MAX = 4;   // encode up to 4 evals into one pass/submit
 const BATCH_WAIT_MS = 2;
-const MAXB = 16;
+const MAXB = 4;
 const GPU_IN = 4;
 const SP_STRIDE = 22*225;
 const GL_STRIDE = 39;
