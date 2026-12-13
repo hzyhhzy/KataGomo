@@ -1,0 +1,55 @@
+name: fix shared sab
+on:
+  push:
+    paths:
+      - .github/trigger-sabfix
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: patch
+        run: |
+          python3 - <<'PY'
+          p='docs/wasm/gpu-worker-b10gomoku-v2.js'
+          s=open(p,encoding='utf-8').read()
+          old='    await Promise.all(jobs);'
+          new=old+"""
+    if (F32 && msg.policy !== undefined) {
+      const po = GPU_IN + SP_STRIDE*n + GL_STRIDE*n;
+      const vo = po + POL_STRIDE*n;
+      for (let i=0;i<n;i++) {
+        for (let k=0;k<225;k++) F32[po+i*225+k] = jobs[i].outPolicy[k];
+        for (let k=0;k<3;k++) F32[vo+i*3+k] = jobs[i].outValue[k];
+      }
+    }"""
+          s=s.replace(old,new,1)
+          open(p,'w',encoding='utf-8').write(s)
+          e='docs/wasm/engine-worker-b10gomoku-v2.js'
+          u=open(e,encoding='utf-8').read()
+          for a,b in [('v3e','v3m'),('v3g','v3m')]:
+              u=u.replace('gpu-worker-b10gomoku-v2.js?v='+a,'gpu-worker-b10gomoku-v2.js?v='+b)
+              u=u.replace('gpu-worker-b10-port-fix-gomoku-v2.js?v='+a,'gpu-worker-b10-port-fix-gomoku-v2.js?v='+b)
+          open(e,'w',encoding='utf-8').write(u)
+          f='docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js'
+          v=open(f,encoding='utf-8').read()
+          for a,b in [('v3e','v3m'),('v3g','v3m')]: v=v.replace('gpu-worker-b10gomoku-v2.js?v='+a,'gpu-worker-b10gomoku-v2.js?v='+b)
+          open(f,'w',encoding='utf-8').write(v)
+          h='docs/wasm/b10gpu.html'
+          t=open(h,encoding='utf-8').read()
+          for a,b in [('v3e','v3m'),('v3g','v3m')]:
+              t=t.replace('gpu-worker-b10gomoku-v2.js?v='+a,'gpu-worker-b10gomoku-v2.js?v='+b)
+              t=t.replace('engine-worker-b10gomoku-v2.js?v='+a,'engine-worker-b10gomoku-v2.js?v='+b)
+          open(h,'w',encoding='utf-8').write(t)
+          PY
+      - name: commit
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add docs/wasm/gpu-worker-b10gomoku-v2.js docs/wasm/engine-worker-b10gomoku-v2.js docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js docs/wasm/b10gpu.html
+          git commit -m "fix: copy shared output into SAB" || true
+          git push origin HEAD:Gom2024
