@@ -55,6 +55,8 @@ jobs:
             -DBUILD_DISTRIBUTED=0 \
             -DUSE_AVX2=0 \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_FLAGS="-msimd128" \
+            -DCMAKE_C_FLAGS="-msimd128" \
             -DEIGEN3_INCLUDE_DIRS=/usr/include/eigen3
 
       - name: Build
