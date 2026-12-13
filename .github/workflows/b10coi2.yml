@@ -1,0 +1,53 @@
+name: Enable COI for SAB engine
+
+on:
+  push:
+    paths:
+      - '.github/trigger-b10coi2'
+
+permissions:
+  contents: write
+
+jobs:
+  coi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: |
+          cat > docs/wasm/coi-serviceworker.js <<'JS'
+          self.addEventListener('install', e => self.skipWaiting());
+          self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+          self.addEventListener('fetch', e => {
+            const req = e.request;
+            if (req.cache === 'only-if-cached' && req.mode !== 'same-origin') return;
+            e.respondWith((async () => {
+              const res = await fetch(req);
+              const headers = new Headers(res.headers);
+              headers.set('Cross-Origin-Embedder-Policy', 'require-corp');
+              headers.set('Cross-Origin-Opener-Policy', 'same-origin');
+              headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
+              return new Response(res.body, {status: res.status, statusText: res.statusText, headers});
+            })());
+          });
+          JS
+          python3 - <<'PY'
+          from pathlib import Path
+          boot = """<script>
+          if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigator){
+            navigator.serviceWorker.addEventListener('controllerchange',()=>location.reload());
+            navigator.serviceWorker.register('./coi-serviceworker.js').then(reg=>{
+              if(reg.installing)reg.installing.addEventListener('statechange',e=>{if(e.target.state==='activated'&&!navigator.serviceWorker.controller)location.reload();});
+            }).catch(()=>{});
+          }
+          </script>"""
+          p=Path('docs/wasm/b10gpu.html'); s=p.read_text()
+          if 'coi-serviceworker.js' not in s: s=s.replace('</head>',boot+'\n</head>',1)
+          p.write_text(s)
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/coi-serviceworker.js docs/wasm/b10gpu.html
+          git commit -m 'feat: coi for SAB engine' || true
+          git push
