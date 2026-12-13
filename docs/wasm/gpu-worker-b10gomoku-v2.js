@@ -780,7 +780,6 @@ async function runShared(msg) { self.__directPort=1;
       jobs.push(requestEval({spatial, global, outPolicy, outValue}));
     }
     await Promise.all(jobs);
-    }
     if(self.__pN<=4)self.postMessage({type:'gpu-debug',text:'port out '+WASM_F32[polOff]+','+WASM_F32[valOff]});
     Atomics.or(ctrl, 0, 1 << ((msg.seq || 0) & 31));
     Atomics.notify(ctrl, 0);
