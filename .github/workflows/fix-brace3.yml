@@ -1,0 +1,21 @@
+name: fix brace3
+on:
+  push:
+    paths:
+      - .github/trigger-brace3
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/fix_brace3.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add docs/wasm/gpu-worker-b10gomoku-v2.js docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js docs/wasm/b10gpu.html
+          git commit -m "fix: line brace" || true
+          git push origin HEAD:Gom2024
