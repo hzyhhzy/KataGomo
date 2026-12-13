@@ -573,18 +573,18 @@ async function loadModel() {
   if (adapter.isFallbackAdapter || /swiftshader|software/i.test(String((adapter.info&&(adapter.info.description||adapter.info.architecture))||''))) throw new Error('software WebGPU adapter; use CPU backend');
   const device = await adapter.requestDevice();
   GPU.adapter = adapter; GPU.device = device;
-  const meta = await (await fetch('./dist/model.b10gomoku2.json', {cache:'no-store'})).json();
+  const meta = await (await fetch('./dist/model.b10gomoku3.json', {cache:'no-store'})).json();
   GPU.meta = meta;
   const GH = 'https://ghfast.top/https://raw.githubusercontent.com/nana-smy/KataGomo/Gom2024/docs/wasm/dist/';
   const isLocal = /^(127\.0\.0\.1|localhost)$/.test(location.hostname);
   let res = null;
-  const localUrl = './dist/model.b10gomoku2.f16.bin.gz';
+  const localUrl = './dist/model.b10gomoku3.f16.bin.gz';
   if (isLocal) {
     try { res = await fetch(localUrl, {cache:'force-cache'}); } catch (_) { res = null; }
     if (!res || !res.ok) res = null;
   }
   if (!res) {
-    try { res = await fetch(GH + 'model.b10gomoku2.f16.bin.gz', {cache:'force-cache'}); } catch (_) { res = null; }
+    try { res = await fetch(GH + 'model.b10gomoku3.f16.bin.gz', {cache:'force-cache'}); } catch (_) { res = null; }
   }
   if (!res || !res.ok) res = await fetch(localUrl, {cache:'force-cache'});
   if (!res.ok) throw new Error('weights HTTP ' + res.status);
