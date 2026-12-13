@@ -1,0 +1,40 @@
+name: Publish b18 Gomoku page v3
+
+on:
+  push:
+    paths:
+      - '.github/trigger-b18c'
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+          fetch-depth: 0
+
+      - name: Build corrected b18 page
+        run: |
+          git show 80e1022d54af031ba1f55e03771592c35a38cd40:docs/wasm/index.html > docs/wasm/b18.html
+          python3 - <<'PY'
+          p='docs/wasm/b18.html'
+          s=open(p,encoding='utf-8').read()
+          s=s.replace('const B10 = true','const B10 = false')
+          s=s.replace('下载权重 0 / 14 MB','下载权重 0 / 93 MB')
+          old="worker.postMessage({type: 'init', model: 'dist/b10.txt.gz', cfg: 'dist/gtp-wasm.cfg', board: N, threads: S.threads, modelBuffer: S.modelBuffer, modelIsText: true, nnWorker: 'onnx'});"
+          new="worker.postMessage({type: 'init', model: 'dist/tworule_20x_b18.bin.gz', cfg: 'dist/gtp-wasm.cfg', board: N, threads: S.threads, modelBuffer: S.modelBuffer, modelIsText: false, nnWorker: ''});"
+          assert old in s, 'init line not found'
+          s=s.replace(old,new)
+          open(p,'w',encoding='utf-8').write(s)
+          PY
+          printf '%s' '<!doctype html><html><head><meta charset="utf-8"><title>五子棋 · KataGomo WASM</title><script>location.replace("b18.html")</script></head><body style="font-family:system-ui;padding:24px">正在进入 KataGomo b18c384n 五子棋…</body></html>' > docs/wasm/index.html
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/b18.html docs/wasm/index.html
+          git commit -m 'fix: b18 Gomoku default page and 93MB label' || true
+          git push
