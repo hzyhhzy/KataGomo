@@ -1,0 +1,40 @@
+name: Build b10 gomoku GPU model in CI
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/trigger-build-bn'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: Install numpy
+        run: python3 -m pip install --quiet numpy
+      - name: Fetch raw weights
+        run: curl -fL --retry 3 -o /tmp/b10.bin.gz 'https://github.com/hzyhhzy/KataGomo/releases/download/gomocup2025/b10_freestyle15x.bin.gz'
+      - name: Build model
+        run: |
+          python3 tools/make_b10gomoku_gpu.py /tmp/b10.bin.gz docs/wasm/dist/model.b10gomoku3.json docs/wasm/dist/model.b10gomoku3.f16.bin.gz
+          ls -lh docs/wasm/dist/model.b10gomoku3*
+      - name: Patch runtime
+        run: |
+          sed -i 's/model\.b10gomoku2\.json/model.b10gomoku3.json/g; s/model\.b10gomoku2\.f16\.bin\.gz/model.b10gomoku3.f16.bin.gz/g' docs/wasm/gpu-worker-b10gomoku-v2.js
+          sed -i 's/gpu-worker-b10gomoku-v2.js?v=v2c/gpu-worker-b10gomoku-v2.js?v=v2d/g' docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js
+          sed -i 's/gpu-worker-b10-port-fix-gomoku-v2.js?v=v2/gpu-worker-b10-port-fix-gomoku-v2.js?v=v2d/g' docs/wasm/engine-worker-b10gomoku-v2.js
+          sed -i 's/engine-worker-b10gomoku-v2.js?v=v2b/engine-worker-b10gomoku-v2.js?v=v2c/' docs/wasm/b10gpu.html
+          grep -n 'model.b10gomoku3' docs/wasm/gpu-worker-b10gomoku-v2.js | head -3
+      - name: Commit
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/dist/model.b10gomoku3.json docs/wasm/dist/model.b10gomoku3.f16.bin.gz docs/wasm/gpu-worker-b10gomoku-v2.js docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js docs/wasm/engine-worker-b10gomoku-v2.js docs/wasm/b10gpu.html
+          git diff --cached --quiet || git commit -m 'feat: build BN-folded b10 gomoku GPU model in CI'
+          git push
