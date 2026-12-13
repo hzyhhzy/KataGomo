@@ -1,0 +1,37 @@
+name: Deploy BN-folded model v3
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/trigger-v2-bn'
+
+permissions:
+  contents: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: Fetch model and patch
+        run: |
+          curl -fsSL 'https://aka.doubaocdn.com/s/601UNhIRQV' -o docs/wasm/dist/model.b10gomoku3.json
+          curl -fsSL 'https://aka.doubaocdn.com/s/N86S26XVVO' -o docs/wasm/dist/model.b10gomoku3.f16.bin.gz
+          sed -i 's/model\.b10gomoku2\.json/model.b10gomoku3.json/g; s/model\.b10gomoku2\.f16\.bin\.gz/model.b10gomoku3.f16.bin.gz/g' docs/wasm/gpu-worker-b10gomoku-v2.js
+          sed -i 's/gpu-worker-b10gomoku-v2.js?v=v2c/gpu-worker-b10gomoku-v2.js?v=v2d/g' docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js
+          sed -i 's/gpu-worker-b10-port-fix-gomoku-v2.js?v=v2/gpu-worker-b10-port-fix-gomoku-v2.js?v=v2d/g' docs/wasm/engine-worker-b10gomoku-v2.js
+          sed -i 's/engine-worker-b10gomoku-v2.js?v=v2b/engine-worker-b10gomoku-v2.js?v=v2c/' docs/wasm/b10gpu.html
+          ls -lh docs/wasm/dist/model.b10gomoku3*
+          grep -n 'model.b10gomoku3' docs/wasm/gpu-worker-b10gomoku-v2.js | head -3
+          grep -n 'v2d' docs/wasm/engine-worker-b10gomoku-v2.js docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js
+          grep -n 'engine-worker-b10gomoku-v2' docs/wasm/b10gpu.html
+      - name: Commit
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/dist/model.b10gomoku3.json docs/wasm/dist/model.b10gomoku3.f16.bin.gz docs/wasm/gpu-worker-b10gomoku-v2.js docs/wasm/gpu-worker-b10-port-fix-gomoku-v2.js docs/wasm/engine-worker-b10gomoku-v2.js docs/wasm/b10gpu.html
+          git diff --cached --quiet || git commit -m 'fix: fold batchnorm statistics into GPU model'
+          git push
