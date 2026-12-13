@@ -1,0 +1,44 @@
+name: Use generic conv kernel for b10
+
+on:
+  push:
+    paths:
+      - '.github/trigger-b10gpu-conv'
+
+permissions:
+  contents: write
+
+jobs:
+  conv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('docs/wasm/gpu-worker-b10gomoku.js')
+          s=p.read_text()
+          old="const bg = bindGroup('convT64x32', ["
+          new="const bg = bindGroup('conv', ["
+          assert old in s
+          s=s.replace(old,new,1)
+          old2="GPU.prepared[slot].push({kind:'convT64x32', bg, x:Math.ceil(op.cout/64), y:Math.ceil((op.p||P)/32)});"
+          new2="GPU.prepared[slot].push({kind:'conv', bg, x:Math.ceil(op.cout/16), y:Math.ceil((op.p||P)/16)});"
+          assert old2 in s
+          s=s.replace(old2,new2,1)
+          p.write_text(s)
+          h=Path('docs/wasm/engine-worker-b10gpu.js')
+          t=h.read_text()
+          t=t.replace('gpu-worker-b10gomoku.js?v=20261213p','gpu-worker-b10gomoku.js?v=20261213q')
+          h.write_text(t)
+          b=Path('docs/wasm/b10gpu.html')
+          u=b.read_text().replace('engine-worker-b10gpu.js?v=20261213p','engine-worker-b10gpu.js?v=20261213q')
+          b.write_text(u)
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/gpu-worker-b10gomoku.js docs/wasm/engine-worker-b10gpu.js docs/wasm/b10gpu.html
+          git commit -m 'perf: generic conv kernel' || true
+          git push
