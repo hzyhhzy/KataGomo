@@ -492,6 +492,14 @@ body.debug .debug-bar{display:flex}
 
 @media (max-width:639px){.modal-card{animation:none!important;transform:none!important}}
 </style>
+<script>
+if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigator){
+  navigator.serviceWorker.addEventListener('controllerchange',()=>location.reload());
+  navigator.serviceWorker.register('./coi-serviceworker.js').then(reg=>{
+    if(reg.installing)reg.installing.addEventListener('statechange',e=>{if(e.target.state==='activated'&&!navigator.serviceWorker.controller)location.reload();});
+  }).catch(()=>{});
+}
+</script>
 </head>
 <body>
 <div class="app">
