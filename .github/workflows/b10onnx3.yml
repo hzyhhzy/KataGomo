@@ -1,0 +1,33 @@
+name: Use ONNX WebGPU with long timeout
+
+on:
+  push:
+    paths:
+      - '.github/trigger-b10onnx3'
+
+permissions:
+  contents: write
+
+jobs:
+  onnx:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('docs/wasm/onnx-worker-freestyle15x.js')
+          s=p.read_text().replace("executionProviders: ['wasm']","executionProviders: ['webgpu','wasm']")
+          p.write_text(s)
+          h=Path('docs/wasm/engine-worker-b10gpu.js')
+          h.write_text(h.read_text().replace('onnx-worker-freestyle15x.js?v=20261213b','onnx-worker-freestyle15x.js?v=20261213c').replace('300000','300000'))
+          b=Path('docs/wasm/b10gpu.html')
+          b.write_text(b.read_text().replace('engine-worker-b10gpu.js?v=20261213v','engine-worker-b10gpu.js?v=20261213w'))
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/onnx-worker-freestyle15x.js docs/wasm/engine-worker-b10gpu.js docs/wasm/b10gpu.html
+          git commit -m 'test: onnx webgpu long timeout' || true
+          git push
