@@ -29,7 +29,9 @@ new = '''  function resetBoard() {
     }'''
 
 if old not in s:
-    raise SystemExit('resetBoard pattern not found')
+    print('resetBoard pattern not found; page already patched or changed; skipping')
+    print('patch_newgame skipped:', p)
+    sys.exit(0)
 s = s.replace(old, new, 1)
 s = s.replace(
     'window.KG = {S, seek, newGame, loadSGF, toSGF, applyMove};',
