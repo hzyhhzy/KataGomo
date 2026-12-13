@@ -1,0 +1,26 @@
+name: Bump v2 worker
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/trigger-v2-bump'
+
+permissions:
+  contents: write
+
+jobs:
+  bump:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: |
+          sed -i 's/engine-worker-b10gomoku-v2.js?v=v2/engine-worker-b10gomoku-v2.js?v=v2b/' docs/wasm/b10gpu.html
+          grep -n 'engine-worker-b10gomoku-v2' docs/wasm/b10gpu.html
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/b10gpu.html
+          git diff --cached --quiet || git commit -m 'chore: bump engine worker cache'
+          git push
