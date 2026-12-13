@@ -75,7 +75,7 @@ self.onmessage=async(e)=>{
       M.__kgGpuSAB=gpuSAB; M.kgGpuCtrl=8; M.__kgGpuWorker=gpuWorker; self.__kgGpuSAB=gpuSAB; self.__kgGpuWorker=gpuWorker;try{postMessage({type:'progress',pct:95,text:'mainSAB='+(M.__kgGpuSAB?1:0)+' ctor='+(typeof createKataGo)});}catch(e){}
       M.FS.writeFile(mpath,mb);M.FS.writeFile('/gtp.cfg',cfg);
       postMessage({type:'progress',pct:94,text:'加载搜索基线模型…'});
-      const rc=M.ccall('kg_init','number',['string','string','number','number'],[mpath,'/gtp.cfg',board,Math.min(8,Math.max(1,Number(d.threads)||8))]);
+      const rc=M.ccall('kg_init','number',['string','string','number','number'],[mpath,'/gtp.cfg',board,Math.min(16,Math.max(1,Number(d.threads)||8))]);
       if(rc!==0){postMessage({type:'error',error:M.ccall('kg_last_error','string',[],[])});return;}
       if(GPUReady && gpuWorker) gpuWorker.postMessage({type:'wasm', buffer:M.HEAPF32.buffer});
       M.kgGpuEval=self.kgGpuEval; M.ccall('kg_set_gpu_enabled','number',['number'],[GPUReady?1:0]);
