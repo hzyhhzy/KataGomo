@@ -1,0 +1,28 @@
+name: Publish b18 Gomoku page
+
+on:
+  push:
+    paths:
+      - '.github/trigger-b18'
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Gom2024
+        uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+
+      - name: Publish b18 page
+        run: |
+          curl -fsSL 'https://aka.doubaocdn.com/s/bzWOqKLyci' -o docs/wasm/b18.html
+          printf '%s' '<!doctype html><html><head><meta charset="utf-8"><title>五子棋 · KataGomo WASM</title><script>location.replace("b18.html")</script></head><body style="font-family:system-ui;padding:24px">正在进入 KataGomo b18c384n 五子棋…</body></html>' > docs/wasm/index.html
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/b18.html docs/wasm/index.html
+          git commit -m 'fix: default b18c384n Gomoku page (correct model)' || true
+          git push
