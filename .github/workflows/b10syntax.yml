@@ -1,0 +1,32 @@
+name: Fix broken COI bootstrap syntax
+
+on:
+  push:
+    paths:
+      - '.github/trigger-b10syntax'
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          for n in ['b10gpu.html','b10eigen.html']:
+            p=Path('docs/wasm')/n; s=p.read_text()
+            s=s.replace('void 0.then','Promise.resolve().then')
+            s=s.replace("void 0.then((reg) => {","Promise.resolve().then((reg) => {")
+            p.write_text(s)
+          b=Path('docs/wasm/b10gpu.html'); b.write_text(b.read_text().replace('engine-worker-b10gomoku-sab.js?v=sab1','engine-worker-b10gomoku-sab.js?v=sab2'))
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/b10gpu.html docs/wasm/b10eigen.html
+          git commit -m 'fix: broken coi bootstrap syntax' || true
+          git push
