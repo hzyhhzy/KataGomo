@@ -1,0 +1,33 @@
+name: Reduce b10 port slots
+
+on:
+  push:
+    paths:
+      - '.github/trigger-b10gpu-slots'
+
+permissions:
+  contents: write
+
+jobs:
+  slots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('docs/wasm/gpu-worker-b10gomoku.js')
+          s=p.read_text().replace('const SLOTS = 16;','const SLOTS = 4;').replace('const BATCH_MAX = 16;','const BATCH_MAX = 4;').replace('const MAXB = 16;','const MAXB = 4;')
+          p.write_text(s)
+          h=Path('docs/wasm/engine-worker-b10gpu.js')
+          h.write_text(h.read_text().replace('gpu-worker-b10gomoku.js?v=20261213r','gpu-worker-b10gomoku.js?v=20261213s'))
+          b=Path('docs/wasm/b10gpu.html')
+          b.write_text(b.read_text().replace('engine-worker-b10gpu.js?v=20261213r','engine-worker-b10gpu.js?v=20261213s'))
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/gpu-worker-b10gomoku.js docs/wasm/engine-worker-b10gpu.js docs/wasm/b10gpu.html
+          git commit -m 'perf: reduce port slots to four' || true
+          git push
