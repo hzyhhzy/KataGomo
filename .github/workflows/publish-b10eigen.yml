@@ -1,0 +1,49 @@
+name: Publish b10 Gomoku Eigen page
+
+on:
+  push:
+    paths:
+      - '.github/trigger-b10eigen'
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+
+      - name: Add b10 Gomoku model
+        run: |
+          curl -fL --retry 3 'https://github.com/hzyhhzy/KataGomo/releases/download/gomocup2025/b10_freestyle15x.bin.gz' -o docs/wasm/dist/b10_freestyle15x.bin.gz
+          ls -lh docs/wasm/dist/b10_freestyle15x.bin.gz
+
+      - name: Build b10 Eigen page and worker
+        run: |
+          python3 - <<'PY'
+          p='docs/wasm/b18.html'
+          s=open(p,encoding='utf-8').read()
+          s=s.replace('tworule_20x_b18.bin.gz','b10_freestyle15x.bin.gz')
+          s=s.replace('下载权重 0 / 93 MB','下载权重 0 / 6 MB')
+          s=s.replace('worker = new Worker(\'engine-worker.js?v=20261211\');','worker = new Worker(\'engine-worker-b10eigen.js?v=20261213\');')
+          old="worker.postMessage({type: 'init', model: 'dist/b10_freestyle15x.bin.gz', cfg: 'dist/gtp-wasm.cfg', board: N, threads: S.threads, modelBuffer: buf});"
+          new="worker.postMessage({type: 'init', model: 'dist/b10_freestyle15x.bin.gz', cfg: 'dist/gtp-wasm.cfg', board: N, threads: S.threads, modelBuffer: buf, nnWorker: 'eigen'});"
+          assert old in s, 'init line missing'
+          s=s.replace(old,new)
+          open('docs/wasm/b10eigen.html','w',encoding='utf-8').write(s)
+          w='docs/wasm/engine-worker.js'
+          s=open(w,encoding='utf-8').read()
+          s=s.replace("if(navigator.gpu){","if(navigator.gpu && d.nnWorker !== 'eigen'){")
+          s=s.replace('加载 b18c384n 神经网络…','加载 b10 五子棋神经网络…')
+          open('docs/wasm/engine-worker-b10eigen.js','w',encoding='utf-8').write(s)
+          PY
+          printf '%s' '<!doctype html><html><head><meta charset="utf-8"><title>五子棋 · KataGomo b10</title><script>location.replace("b10eigen.html")</script></head><body style="font-family:system-ui;padding:24px">正在进入 KataGomo b10 五子棋…</body></html>' > docs/wasm/b10.html
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/b10eigen.html docs/wasm/b10.html docs/wasm/engine-worker-b10eigen.js docs/wasm/dist/b10_freestyle15x.bin.gz
+          git commit -m 'feat: b10 freestyle15x Gomoku Eigen page' || true
+          git push
