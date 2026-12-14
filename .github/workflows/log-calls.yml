@@ -1,0 +1,21 @@
+name: log calls
+on:
+  push:
+    paths:
+      - .github/trigger-logcalls
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/log_calls.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add .github/scripts/log_calls.py docs/wasm/b10gpu.html docs/wasm/engine-worker-b10gomoku-v2.js
+          git commit -m "log gpu calls" || true
+          git push origin HEAD:Gom2024
