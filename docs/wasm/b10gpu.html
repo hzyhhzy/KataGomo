@@ -1111,6 +1111,7 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
   }
   function askEngine(kind) {
     if (!S.ready || S.thinking || S.gameOver || !worker) return;
+    if (kind === 'move' && S.moves.length === 0) { applyMove(7, 7, S.ai, true); S.evalLast = 0.5; return; }
     const req = ++S.req;
     S.thinking = true; S.hint = null;
     $('thinking').classList.add('show');
