@@ -1,0 +1,21 @@
+name: debug store
+on:
+  push:
+    paths:
+      - .github/trigger-dbgstore
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/debug_store.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add .github/scripts/debug_store.py docs/wasm/b10gpu.html docs/wasm/engine-worker-b10gomoku-v2.js
+          git commit -m "store debug" || true
+          git push origin HEAD:Gom2024
