@@ -1288,7 +1288,7 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
       if (d.type === 'result') onEngineResult(d);
     };
     worker.onerror = e => { appendLog('WORKER ' + (e.message || 'error')); setStatus('Worker 错误：' + (e.message || 'unknown')); };
-    worker.postMessage({type: 'init', model: 'dist/b10_freestyle15x.bin.gz', cfg: 'dist/gtp-wasm-nn2.cfg', board: N, threads: S.threads, modelBuffer: S.modelBuffer, modelIsText: false, nnWorker: 'gpu-b10'});
+    worker.postMessage({type: 'init', model: 'dist/b10_freestyle15x.bin.gz', cfg: 'dist/gtp-wasm-nn3.cfg', board: N, threads: S.threads, modelBuffer: S.modelBuffer, modelIsText: false, nnWorker: 'gpu-b10'});
   }
 
   // ---------- new/seek/undo ----------
