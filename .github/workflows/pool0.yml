@@ -1,0 +1,21 @@
+name: pool0
+on:
+  push:
+    paths:
+      - .github/trigger-pool0
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/pool0.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add .github/workflows/build-gpu-pthread.yml .github/scripts/pool0.py
+          git commit -m "dynamic pthread pool so SAB propagates" || true
+          git push origin HEAD:Gom2024
