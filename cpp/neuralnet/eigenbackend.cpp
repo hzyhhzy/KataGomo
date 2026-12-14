@@ -1,3 +1,4 @@
+#include <mutex>
 #ifdef USE_EIGEN_BACKEND
 
 /** Eigen3 backend.
@@ -47,6 +48,7 @@ using Eigen::TensorMap;
 //Eigen doesn't seem to have a way to make a const tensor map out of a const float* ??
 //So we have to cast away qualifiers to build it.
 #pragma GCC diagnostic ignored "-Wcast-qual"
+static std::mutex g_kgGpuMutex;
 
 // Eigen tensors are stored in column-major order, so an NHWC memory layout is given by Tensor<4>(C,W,H,N).
 
@@ -1724,6 +1726,7 @@ void NeuralNet::getOutput(
     bool gpuOk = g_wasmGpuEnabled;
     std::vector<float> gpuPolicy(225 * batchSize);
     std::vector<float> gpuValue(3 * batchSize);
+    std::lock_guard<std::mutex> gpuLock(g_kgGpuMutex);
     int rc = kg_webgpu_eval(inputBuffers->spatialInput.data(), inputBuffers->globalInput.data(),
                            batchSize, gpuPolicy.data(), gpuValue.data());
     if(rc != 1) gpuOk = false;
