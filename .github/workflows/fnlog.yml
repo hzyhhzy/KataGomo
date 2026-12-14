@@ -1,0 +1,21 @@
+name: fnlog
+on:
+  push:
+    paths:
+      - .github/trigger-fnlog
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/fnlog.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add .github/scripts/fnlog.py docs/wasm/b10gpu.html docs/wasm/engine-worker-b10gomoku-v2.js
+          git commit -m "log fn type" || true
+          git push origin HEAD:Gom2024
