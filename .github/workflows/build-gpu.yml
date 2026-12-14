@@ -14,25 +14,17 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     steps:
-      - name: Checkout Gom2024
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           ref: Gom2024
 
-      - name: Install patched neuralnet sources
+      - name: Enable WebGPU fast path in source
         run: |
-          curl -fsSL 'https://aka.doubaocdn.com/s/6IK4b3jH6L' -o cpp/neuralnet/nneval.cpp
-          curl -fsSL 'https://aka.doubaocdn.com/s/9NAPaHAM3D' -o cpp/neuralnet/eigenbackend.cpp
-          if [ ! -s tools/patch_katago_sab.js ]; then curl -fsSL 'https://aka.doubaocdn.com/s/Qq4ieMD1gB' -o tools/patch_katago_sab.js; fi
-          grep -n 'kg_wasm_gpu_get_output' cpp/neuralnet/nneval.cpp cpp/neuralnet/eigenbackend.cpp | head -5
+          grep -n 'g_wasmGpuEnabled' cpp/neuralnet/eigenbackend.cpp | head -10
+          sed -i 's/g_wasmGpuEnabled = false/g_wasmGpuEnabled = true/g' cpp/neuralnet/eigenbackend.cpp
+          grep -n 'g_wasmGpuEnabled' cpp/neuralnet/eigenbackend.cpp | head -10
 
-      - name: Fix wasm exports
-        run: |
-          sed -i "s/,'_kg_set_gpu_enabled'//" cpp/CMakeLists.txt
-          grep -n 'EXPORTED_FUNCTIONS' cpp/CMakeLists.txt
-
-      - name: Setup Emscripten
-        uses: mymindstorm/setup-emsdk@v14
+      - uses: mymindstorm/setup-emsdk@v14
         with:
           version: 3.1.64
 
@@ -84,8 +76,7 @@ jobs:
           git diff --cached --quiet || git commit -m 'build: publish GPU-enabled WASM'
           git push
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: katagomo-gpu-wasm
           path: wasm-dist
