@@ -1572,7 +1572,7 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
   clockTimer = setInterval(tickClock, 1000);
 
   // expose minimal debug surface
-  window.KG = {S, seek, newGame, loadSGF, toSGF, applyMove};
+  window.KG = {S, seek, newGame, loadSGF, toSGF, applyMove, aiMove, askEngine, maybeAI, updateAll};
 
   // start
   S.chart = [{i: 0, win: .5, label: '开局'}];
