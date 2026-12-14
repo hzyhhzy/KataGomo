@@ -1,0 +1,21 @@
+name: patch-early
+on:
+  push:
+    paths:
+      - .github/trigger-patch-early
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/patch_early.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add tools/patch_katago_sab.js .github/scripts/patch_early.py
+          git commit -m "prefer direct gpu fn before sab" || true
+          git push origin HEAD:Gom2024
