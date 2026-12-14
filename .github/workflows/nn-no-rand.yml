@@ -1,0 +1,21 @@
+name: nn-no-rand
+on:
+  push:
+    paths:
+      - .github/trigger-nn-no-rand
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/nn_no_rand.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add docs/wasm/dist/gtp-wasm-nn3.cfg docs/wasm/b10gpu.html .github/scripts/nn_no_rand.py
+          git commit -m "disable nn symmetry randomize" || true
+          git push origin HEAD:Gom2024
