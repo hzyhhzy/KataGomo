@@ -1,0 +1,21 @@
+name: newgame reset2
+on:
+  push:
+    paths:
+      - .github/trigger-newgame-reset2
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/newgame_reset2.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add .github/scripts/newgame_reset2.py docs/wasm/b10gpu.html
+          git commit -m "reset engine new game v2" || true
+          git push origin HEAD:Gom2024
