@@ -1,0 +1,21 @@
+name: worker-v3
+on:
+  push:
+    paths:
+      - .github/trigger-worker-v3
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/worker_v3.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add docs/wasm/engine-worker-b10gomoku-v3.js docs/wasm/b10gpu.html .github/scripts/worker_v3.py
+          git commit -m "worker v3 gpu10" || true
+          git push origin HEAD:Gom2024
