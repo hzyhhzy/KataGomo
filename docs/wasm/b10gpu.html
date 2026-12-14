@@ -1305,9 +1305,7 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
   function newGame() {
     resetBoard();
     initWorker();
-    initWorker();
-    initWorker();
-    setStatus(S.ready ? '新局开始 · 你执' + (S.human === 1 ? '黑' : '白') + '先手' : '等待引擎装载…');
+setStatus(S.ready ? '新局开始 · 你执' + (S.human === 1 ? '黑' : '白') + '先手' : '等待引擎装载…');
     $('loadMask').classList.toggle('show', !S.ready);
     updateAll();
     maybeAI();
