@@ -36,7 +36,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_FLAGS="-O3 -flto -pthread" \
             -DCMAKE_C_FLAGS="-O3 -flto -pthread" \
-            -DCMAKE_EXE_LINKER_FLAGS="-sUSE_PTHREADS=1 -sPTHREAD_POOL_SIZE=16 -sALLOW_MEMORY_GROWTH=1" \
+            -DCMAKE_EXE_LINKER_FLAGS="-sUSE_PTHREADS=1 -sPTHREAD_POOL_SIZE=0 -sALLOW_MEMORY_GROWTH=1" \
             -DEIGEN3_INCLUDE_DIRS=/usr/include/eigen3
       - run: cmake --build build-wasm --target katago -j2
       - run: |
