@@ -4,7 +4,7 @@ if(!file){console.error('usage: node patch-sab-pthread.js <katago.js>');process.
 let s=fs.readFileSync(file,'utf8');
 const orig='function kg_webgpu_eval(spatial,global,n,policy,value){if(typeof Module!=="undefined"&&typeof Module.kgGpuEval==="function"){Module.kgGpuEvalCalls=(Module.kgGpuEvalCalls||0)+1;return Module.kgGpuEval(spatial,global,n,policy,value)}if(typeof self!=="undefined"&&typeof self.kgGpuEval==="function"){self.kgGpuEvalCalls=(self.kgGpuEvalCalls||0)+1;return self.kgGpuEval(spatial,global,n,policy,value)}return 0}';
 const patched=`function kg_webgpu_eval(spatial,global,n,policy,value){
-  self.__kgRawHit=(self.__kgRawHit||0)+1;
+  if(typeof Module!=="undefined"&&typeof Module.kgGpuEval==="function"){Module.kgGpuEvalCalls=(Module.kgGpuEvalCalls||0)+1;return Module.kgGpuEval(spatial,global,n,policy,value)}if(typeof self!=="undefined"&&typeof self.kgGpuEval==="function"){self.kgGpuEvalCalls=(self.kgGpuEvalCalls||0)+1;return self.kgGpuEval(spatial,global,n,policy,value)}self.__kgRawHit=(self.__kgRawHit||0)+1;
   if(self.__kgRawHit%16===1){try{self.postMessage({cmd:'evalhit',n:self.__kgRawHit})}catch(e){}}
   var PORT=(typeof self!=="undefined"&&self.__kgPort)||(typeof Module!=="undefined"&&Module.__kgPort);
   if(PORT){self.__kgPortHits=(self.__kgPortHits||0)+1;if(self.__kgPortHits%16===1){try{self.postMessage({cmd:'evport',n:self.__kgPortHits})}catch(e){}}}
