@@ -1,0 +1,21 @@
+name: gpu-mutex
+on:
+  push:
+    paths:
+      - .github/trigger-gpu-mutex
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/gpu_mutex.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add cpp/neuralnet/eigenbackend.cpp .github/scripts/gpu_mutex.py
+          git commit -m "serialize GPU eval across pthreads" || true
+          git push origin HEAD:Gom2024
