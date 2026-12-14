@@ -1,0 +1,21 @@
+name: reset all
+on:
+  push:
+    paths:
+      - .github/trigger-reset-all
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/reset_all.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add .github/scripts/reset_all.py cpp/CMakeLists.txt docs/wasm/engine-worker-b10gomoku-v2.js docs/wasm/b10gpu.html
+          git commit -m "reset all patch apply" || true
+          git push origin HEAD:Gom2024
