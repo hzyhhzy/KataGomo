@@ -13,7 +13,7 @@ self.kgGpuEval=function(spatialPtr,globalPtr,n,policyPtr,valuePtr){
   }
   try{
     const nb = Math.max(1, Math.min(MAXB, n|0)); LAST_N=nb;
-    const sp0=spatialPtr>>2; for(let bi=0;bi<nb;bi++){for(let pp=0;pp<225;pp++){for(let cc=0;cc<22;cc++){F32[GPU_IN+bi*SP_STRIDE+cc*225+pp]=M.HEAPF32[sp0+bi*SP_STRIDE+cc*225+pp];}}}
+    const sp0=spatialPtr>>2; for(let bi=0;bi<nb;bi++){for(let pp=0;pp<225;pp++){for(let cc=0;cc<22;cc++){F32[GPU_IN+bi*SP_STRIDE+cc*225+pp]=M.HEAPF32[sp0+bi*SP_STRIDE+pp*22+cc];}}}
     try{if(!self.__inpLog){self.__inpLog=1;let s=0;for(let i=0;i<22*225;i++)s+=Math.abs(M.HEAPF32[sp0+i]);postMessage({type:'debug',text:'inp sum='+s.toFixed(3)+' a='+M.HEAPF32[sp0]+','+M.HEAPF32[sp0+1]+' b='+M.HEAPF32[sp0+22]+','+M.HEAPF32[sp0+23]});}}catch(e){}
     F32.set(M.HEAPF32.subarray(globalPtr>>2,(globalPtr>>2)+GL_STRIDE*nb),GPU_IN+SP_STRIDE*nb);
     const polOff=GPU_IN+SP_STRIDE*nb+GL_STRIDE*nb;
