@@ -256,7 +256,7 @@ add_executable(katago
 
 if(EMSCRIPTEN)
   target_sources(katago PRIVATE wasm_bridge.cpp)
-  target_link_options(katago PRIVATE "-sEXPORTED_FUNCTIONS=['_kg_init','_kg_genmove','_kg_ponder','_kg_free','_kg_last_error','_kg_set_gpu_enabled','_malloc','_free']")
+  target_link_options(katago PRIVATE "-sEXPORTED_FUNCTIONS=['_kg_init','_kg_genmove','_kg_reset','_kg_ponder','_kg_free','_kg_last_error','_kg_set_gpu_enabled','_malloc','_free']")
   target_link_options(katago PRIVATE "-sEXPORTED_RUNTIME_METHODS=FS,ccall,cwrap,HEAPU8")
 endif()
 

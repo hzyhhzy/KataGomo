@@ -99,6 +99,16 @@ int kg_init(const char* modelPath, const char* configPath, int boardSize, int th
 
 const char* kg_last_error() { return g_lastError.c_str(); }
 
+void kg_reset() {
+  if(g_bot == nullptr) return;
+  Board board(g_boardSize, g_boardSize);
+  BoardHistory hist(board, P_BLACK, g_bot->getRootHist().rules);
+  g_bot->setPosition(P_BLACK, board, hist);
+  g_curMoves.clear();
+  g_curToPlay = P_BLACK;
+}
+
+
 void kg_ponder() {
   if(g_bot != nullptr) g_bot->ponder();
 }
