@@ -1,0 +1,21 @@
+name: cfg-temp
+on:
+  push:
+    paths:
+      - .github/trigger-cfg-temp
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/cfg_temp.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add docs/wasm/dist/gtp-wasm-nn.cfg docs/wasm/dist/gtp-wasm.cfg .github/scripts/cfg_temp.py
+          git commit -m "deterministic move temperature" || true
+          git push origin HEAD:Gom2024
