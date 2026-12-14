@@ -14,6 +14,7 @@ self.kgGpuEval=function(spatialPtr,globalPtr,n,policyPtr,valuePtr){
   try{
     const nb = Math.max(1, Math.min(MAXB, n|0)); LAST_N=nb;
     const sp0=spatialPtr>>2; for(let bi=0;bi<nb;bi++){for(let pp=0;pp<225;pp++){for(let cc=0;cc<22;cc++){F32[GPU_IN+bi*SP_STRIDE+cc*225+pp]=M.HEAPF32[sp0+bi*SP_STRIDE+cc*225+pp];}}}
+    try{if(!self.__inpLog){self.__inpLog=1;let s=0;for(let i=0;i<22*225;i++)s+=Math.abs(M.HEAPF32[sp0+i]);postMessage({type:'debug',text:'inp sum='+s.toFixed(3)+' a='+M.HEAPF32[sp0]+','+M.HEAPF32[sp0+1]+' b='+M.HEAPF32[sp0+22]+','+M.HEAPF32[sp0+23]});}}catch(e){}
     F32.set(M.HEAPF32.subarray(globalPtr>>2,(globalPtr>>2)+GL_STRIDE*nb),GPU_IN+SP_STRIDE*nb);
     const polOff=GPU_IN+SP_STRIDE*nb+GL_STRIDE*nb;
     const valOff=polOff+POL_STRIDE*nb;
@@ -21,6 +22,7 @@ self.kgGpuEval=function(spatialPtr,globalPtr,n,policyPtr,valuePtr){
     gpuWorker.postMessage({type:'eval',batch:nb});
     const r=Atomics.wait(CTRL,2,0,180000);
     if(r==='timed-out'||Atomics.load(CTRL,2)!==1){return 0;}
+    try{if(!self.__topLog){self.__topLog=1;let bi=0,bv=-1e9;for(let i=0;i<225;i++){let v=F32[polOff+i];if(v>bv){bv=v;bi=i;}}postMessage({type:'debug',text:'pol top='+bi+' v='+bv.toFixed(4)+' p0='+F32[polOff]+' val='+F32[valOff].toFixed(4)});}}catch(e){}
     if(!self.__directPort){M.HEAPF32.set(F32.subarray(polOff,polOff+POL_STRIDE*nb),policyPtr>>2);} try{if(!self.__polLog||self.__polLog<5){self.__polLog=(self.__polLog||0)+1;console.info('[gpuout]',F32[polOff],F32[polOff+1],M.HEAPF32[policyPtr>>2],M.HEAPF32[(policyPtr>>2)+1]);}}catch(e){}
     if(!self.__directPort){M.HEAPF32.set(F32.subarray(valOff,valOff+VAL_STRIDE*nb),valuePtr>>2);}
     return 1;
