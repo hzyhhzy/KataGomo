@@ -1261,6 +1261,7 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
       const d = e.data;
       if (d.type === 'ready') {
         S.ready = true; S.backend = d.backend || 'EIGEN';
+  if (location.search.indexOf('auto=1') >= 0) setTimeout(autoSelfplay, 300);
         $('nnBadge').textContent = S.backend === 'ONNX' ? 'NANO' : (S.backend.indexOf('WEBGPU') === 0 ? 'WEBGPU' : 'EIGEN');
         $('nnBadge').classList.toggle('live', S.backend === 'ONNX' || S.backend.indexOf('WEBGPU') === 0);
         $('engineBadgeText').textContent = '引擎就绪';
@@ -1570,6 +1571,32 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
   window.addEventListener('resize', resize);
   resize();
   clockTimer = setInterval(tickClock, 1000);
+
+  function autoSelfplay() {
+    const q = new URLSearchParams(location.search);
+    const target = parseInt(q.get('games') || '20', 10);
+    S.seconds = parseFloat(q.get('secs') || '1');
+    const rec = {games:0, black:0, white:0, draw:0, run:true, moves:[], started:Date.now()};
+    window.__auto = rec;
+    function step() {
+      if (!rec.run) return;
+      if (S.gameOver) {
+        rec.games++;
+        const last = S.moves[S.moves.length - 1];
+        const w = last ? winAt(last.x, last.y, last.c) : {five:false};
+        if (w.five) rec[last.c === 1 ? 'black' : 'white']++;
+        else rec.draw++;
+        rec.moves.push({winner: w.five ? last.c : 0, n: S.moves.length, v: last ? (last.visits || 0) : 0});
+        localStorage.setItem('kg-auto', JSON.stringify(rec));
+        document.body.dataset.auto = JSON.stringify(rec);
+        if (rec.games >= target) { rec.run = false; setStatus('AUTO DONE'); return; }
+        newGame(); S.ai = 1; setTimeout(step, 300); return;
+      }
+      if (!S.thinking && S.cursor === S.moves.length) { S.ai = S.turn; askEngine('move'); }
+      setTimeout(step, 250);
+    }
+    newGame(); S.ai = 1; setTimeout(step, 200);
+  }
 
   // expose minimal debug surface
   window.KG = {S, seek, newGame, loadSGF, toSGF, applyMove, aiMove, askEngine, maybeAI, updateAll};
