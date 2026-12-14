@@ -88,6 +88,7 @@ self.onmessage=async(e)=>{
       const t0=performance.now();
       const apply=d.type==='genmove'?1:0;
       const raw=M.ccall('kg_genmove','string',['string','number','number','number'],[d.moves||'',d.color||2,Number(d.seconds)||3,apply]);
+      try{postMessage({type:'debug',text:'gpuCalls='+(M.kgGpuEvalCalls||0)+' ready='+(GPUReady?1:0)+' lastN='+LAST_N});}catch(e){}
       try{const nb=LAST_N||1; const polOff=GPU_IN+SP_STRIDE*nb+GL_STRIDE*nb; let aa=[]; for(let i=0;i<225;i++)aa.push([F32[polOff+i],i]); aa.sort((a,b)=>b[0]-a[0]); console.info('[pol]',JSON.stringify(aa.slice(0,8)));}catch(e){console.log('[polerr]',String(e));}
       try{postMessage({type:'progress',pct:95,text:'sab3='+Atomics.load(CTRL,3)});}catch(e){}
       let result;try{result=JSON.parse(raw);}catch(e){result={error:'bad result '+raw};}
