@@ -1,0 +1,21 @@
+name: swap input layout
+on:
+  push:
+    paths:
+      - .github/trigger-layout
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/swap_input_layout.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add .github/scripts/swap_input_layout.py docs/wasm/engine-worker-b10gomoku-v2.js docs/wasm/b10gpu.html
+          git commit -m "try NCHW source layout" || true
+          git push origin HEAD:Gom2024
