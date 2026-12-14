@@ -1163,7 +1163,7 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
     $('thinking').classList.remove('show');
     S.ready = false;
     $('loadMask').classList.add('show');
-    worker = new Worker('engine-worker-b10gomoku-v2.js?v=v4a');
+    worker = new Worker('engine-worker-b10gomoku-v2.js?v=v4b');
     let buf = S.modelBuffer || null;
     if (!buf) {
       setLoad('正在装载 KataGomo', '下载权重 0 / 6 MB', 5);
@@ -1274,7 +1274,7 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
         return;
       }
       if (d.type === 'progress') { setLoad('正在装载 KataGomo', d.text, d.pct); return; }
-    if (d.type === 'debug') { const st=$('statusText'); if (st) st.textContent = d.text; return; }
+    if (d.type === 'debug') { try { localStorage.setItem('kgDebug', d.text); } catch (_) {} const st=$('statusText'); if (st) st.textContent = d.text; return; }
       if (d.type === 'error') {
         S.ready = false;
         $('engineBadgeText').textContent = '引擎错误';
