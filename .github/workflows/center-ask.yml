@@ -1,0 +1,21 @@
+name: center ask
+on:
+  push:
+    paths:
+      - .github/trigger-center-ask
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/center_ask.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add .github/scripts/center_ask.py docs/wasm/b10gpu.html
+          git commit -m "center opening in auto" || true
+          git push origin HEAD:Gom2024
