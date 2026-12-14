@@ -1,0 +1,21 @@
+name: nn-server1
+on:
+  push:
+    paths:
+      - .github/trigger-nn-server1
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/nn_server1.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add docs/wasm/dist/gtp-wasm-nn2.cfg docs/wasm/b10gpu.html .github/scripts/nn_server1.py
+          git commit -m "single nn server batching" || true
+          git push origin HEAD:Gom2024
