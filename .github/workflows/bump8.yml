@@ -1,0 +1,21 @@
+name: bump8
+on:
+  push:
+    paths:
+      - .github/trigger-bump8
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/bump8.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add docs/wasm/engine-worker-b10gomoku-v2.js docs/wasm/b10gpu.html .github/scripts/bump8.py
+          git commit -m "bump gpu8 v12" || true
+          git push origin HEAD:Gom2024
