@@ -1,0 +1,39 @@
+name: gomoku menu fix
+on:
+  push:
+    paths:
+      - '.github/workflows/gomoku-menu-fix.yml'
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: Fix mobile dropdown clipping
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('docs/wasm/b10gpu.html')
+          s = p.read_text(encoding='utf-8')
+          old = '.menubar{overflow-x:auto;gap:0;padding:3px;margin-bottom:12px}'
+          new = '.menubar{overflow:visible;flex-wrap:wrap;gap:2px;padding:3px;margin-bottom:12px}'
+          if old not in s:
+              raise SystemExit('menubar pattern missing')
+          s = s.replace(old, new)
+          old2 = '.menu-pop{left:auto;right:0}'
+          new2 = '.menu-pop{left:auto;right:0}\n  .menu:first-child .menu-pop{left:0;right:auto}'
+          if old2 not in s:
+              raise SystemExit('menu-pop pattern missing')
+          s = s.replace(old2, new2)
+          p.write_text(s, encoding='utf-8')
+          PY
+      - name: Commit
+        run: |
+          git config user.name github-actions
+          git config user.email actions@github.com
+          git add docs/wasm/b10gpu.html
+          git commit -m "fix(ui): unclip mobile top dropdown menus" || true
+          git push
