@@ -758,7 +758,7 @@ function releaseSlot(i) {
 }
 
 async function runShared(msg) { self.__directPort=1;
-  self.__pN=(self.__pN||0)+1; if(self.__pN<=4)self.postMessage({type:'gpu-debug',text:'port out '+F32[polOff]+','+F32[valOff+1]});
+    if(self.__pN<=4)self.postMessage({type:'gpu-debug',text:'port out '+F32[polOff]+','+F32[valOff+1]});
   const t0=performance.now();
   const ctrl = new Int32Array(msg.ctrlSab ? msg.ctrlSab : (WASM_F32 ? WASM_F32.buffer : msg.buffer), msg.ctrl, 1);
   try {
@@ -780,7 +780,7 @@ async function runShared(msg) { self.__directPort=1;
       jobs.push(requestEval({spatial, global, outPolicy, outValue}));
     }
     await Promise.all(jobs);
-    const polO=4+22*225*n+39*n, valO=polO+225*n; for (let i=0;i<n;i++){ const ps=(msg.policy>>2)+i*225; const vs=(msg.value>>2)+i*3; F32.set(WASM_F32.subarray(ps,ps+225),polO+i*225); F32.set(WASM_F32.subarray(vs,vs+3),valO+i*3); } if(self.__pN<=4)self.postMessage({type:'gpu-debug',text:'port out '+F32[polOff]+','+F32[valOff+1]});
+    if(self.__pN<=4)self.postMessage({type:'gpu-debug',text:'port out '+F32[polOff]+','+F32[valOff+1]});
     Atomics.or(ctrl, 0, 1 << ((msg.seq || 0) & 31));
     Atomics.notify(ctrl, 0);
     GPU.evals = (GPU.evals || 0) + 1;
