@@ -1,0 +1,33 @@
+name: Publish page v26 with engine v16
+on:
+  push:
+    paths:
+      - .github/trigger-page26
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: Patch page and worker
+        run: |
+          python3 - <<'PY'
+import io,re
+w=io.open('docs/wasm/engine-worker-b10gomoku-v15.js',encoding='utf-8').read()
+w=w.replace("const KB='gpu21'","const KB='gpu22'")
+io.open('docs/wasm/engine-worker-b10gomoku-v16.js','w',encoding='utf-8').write(w)
+h=io.open('docs/wasm/b10gpu.html',encoding='utf-8').read()
+h=h.replace('engine-worker-b10gomoku-v15.js','engine-worker-b10gomoku-v16.js')
+h=h.replace('?v=v25','?v=v26')
+io.open('docs/wasm/b10gpu.html','w',encoding='utf-8').write(h)
+print('page patched', 'v16' in h)
+PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/b10gpu.html docs/wasm/engine-worker-b10gomoku-v16.js
+          git commit -m 'feat: page v26 engine v16 gpu22' || true
+          git pull --rebase origin Gom2024 || true
+          git push origin HEAD:Gom2024
