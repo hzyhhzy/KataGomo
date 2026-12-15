@@ -1072,7 +1072,7 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
     if (S.cursor !== S.moves.length) { S.moves = S.moves.slice(0, S.cursor); S.redo = []; }
     if (S.gameOver) return null;
     const side = currentSide();
-    c = c || side;
+    c = side;
     if (boardArray()[y * N + x]) { toast('这里已有棋子'); return null; }
     if (c === 1 && S.rule === 'renju' && forbiddenAt(x, y, 1)) { toast(forbiddenAt(x, y, 1)); return null; }
     const m = {x, y, c, win: null, visits: 0, time: 0, pv: []};
@@ -1609,8 +1609,8 @@ setStatus(S.ready ? '新局开始 · 你执' + (S.human === 1 ? '黑' : '白') +
   setInterval(()=>{try{
     const cmdRaw=localStorage.getItem('kgCmd');
     if(cmdRaw){const cmd=JSON.parse(cmdRaw); if(cmd.id!==self.__kgCmdId){self.__kgCmdId=cmd.id;
-      if(cmd.type==='new'){S.human=cmd.human||1;S.ai=cmd.ai||2;S.seconds=cmd.seconds||1;newGame();}
-      else if(cmd.type==='move'){applyMove(cmd.x,cmd.y,cmd.c,true); if(cmd.ask!==false) askEngine('move');}
+      if(cmd.type==='new'){S.human=Number(cmd.human)||2;S.ai=Number(cmd.ai)||(3-S.human);S.seconds=Number(cmd.seconds)||1;S.moves=[];S.cursor=0;S.redo=[];S.gameOver=false;S.thinking=false;S.last=null;S.hint=null;S.bestline='';S.evalLast=null;S.turn=1;S.clock={1:0,2:0};S.turnStart=Date.now();S.req++;if(worker){try{worker.postMessage({type:'reset'});}catch(_){}}updateAll();if(S.ready&&S.ai===1){setTimeout(()=>aiMove(),50);}}
+      else if(cmd.type==='move'){const x=Number(cmd.x),y=Number(cmd.y);if(x>=0&&y>=0&&x<N&&y<N){const made=applyMove(x,y,currentSide(),true);if(made&&cmd.ask!==false&&!S.gameOver){setTimeout(()=>askEngine('move'),30);}}}
     }}
     const last=S.moves.length?S.moves[S.moves.length-1]:null;
     localStorage.setItem('kgState',JSON.stringify({ready:S.ready,thinking:S.thinking,gameOver:S.gameOver,turn:S.turn,ai:S.ai,human:S.human,moves:S.moves.map(m=>({x:m.x,y:m.y,c:m.c})),last:last?{x:last.x,y:last.y,c:last.c}:null}));
