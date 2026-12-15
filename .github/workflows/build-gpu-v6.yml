@@ -5,7 +5,6 @@ on:
       - .github/trigger-gpu6
 permissions:
   contents: write
-  issues: write
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -34,14 +33,16 @@ jobs:
         run: |
           set -o pipefail
           cmake --build build-wasm --target katago -j2 2>&1 | tee build.log
-      - name: Report build failure
+      - name: Publish build log on failure
         if: failure()
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs=require('fs');
-            const log=fs.existsSync('build.log')?fs.readFileSync('build.log','utf8').slice(-30000):'no build.log';
-            await github.rest.issues.create({owner:context.repo.owner,repo:context.repo.repo,title:'v6 build log',body:'```\n'+log+'\n```'});
+        run: |
+          mkdir -p docs/wasm
+          tail -c 30000 build.log > docs/wasm/build-error.txt
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/build-error.txt
+          git commit -m 'ci: v6 build error log' || true
+          git push origin HEAD:Gom2024 || true
       - name: Prepare
         run: |
           mkdir -p wasm-dist
