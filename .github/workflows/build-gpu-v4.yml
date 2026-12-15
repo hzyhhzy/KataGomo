@@ -1,0 +1,48 @@
+name: Build KataGomo GPU WASM v4
+on:
+  push:
+    paths:
+      - .github/trigger-gpu4
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: Patch nn skip check and gpu
+        run: |
+          sed -i 's/g_wasmGpuEnabled = false/g_wasmGpuEnabled = true/g' cpp/neuralnet/eigenbackend.cpp
+          sed -i '/defaultMaxBatchSize, true, false, Setup::SETUP_FOR_GTP);/a\    if(g_nn->isNeuralNetLess()) { g_lastError = "NNLESS"; return 1; }' cpp/wasm_bridge.cpp
+          grep -n 'NNLESS' cpp/wasm_bridge.cpp
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 3.1.64
+      - run: sudo apt-get update && sudo apt-get install -y libeigen3-dev
+      - name: Configure
+        run: |
+          rm -rf build-wasm
+          emcmake cmake -S cpp -B build-wasm -DUSE_BACKEND=EIGEN -DNO_GIT_REVISION=1 -DBUILD_DISTRIBUTED=0 -DUSE_AVX2=0 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-O3 -flto" -DCMAKE_C_FLAGS="-O3 -flto" -DEIGEN3_INCLUDE_DIRS=/usr/include/eigen3
+      - name: Build
+        run: cmake --build build-wasm --target katago -j2
+      - name: Prepare
+        run: |
+          mkdir -p wasm-dist
+          cp build-wasm/katago.js wasm-dist/ || true
+          cp build-wasm/katago.wasm wasm-dist/ || true
+      - name: Patch bridge
+        run: node tools/patch_katago_sab.js wasm-dist/katago.js
+      - name: Publish
+        run: |
+          mkdir -p docs/wasm/dist/gpu
+          cp wasm-dist/katago.js docs/wasm/dist/gpu/katago.js
+          cp wasm-dist/katago.wasm docs/wasm/dist/gpu/katago.wasm
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/dist/gpu
+          git commit -m 'build: GPU wasm v4 nn check' || true
+          git pull --rebase origin Gom2024 || true
+          git push origin HEAD:Gom2024
