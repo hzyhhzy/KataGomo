@@ -1,0 +1,24 @@
+name: rollback-gpu-dist2
+on:
+  push:
+    paths:
+      - .github/trigger-rollback2
+permissions:
+  contents: write
+jobs:
+  r:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: |
+          mkdir -p docs/wasm/dist/gpu
+          curl -L --fail https://raw.githubusercontent.com/nana-smy/KataGomo/8b0ebbbd3b2d8983a684fba979ab4bc91a73854e/docs/wasm/dist/gpu/katago.js -o docs/wasm/dist/gpu/katago.js
+          curl -L --fail https://raw.githubusercontent.com/nana-smy/KataGomo/8b0ebbbd3b2d8983a684fba979ab4bc91a73854e/docs/wasm/dist/gpu/katago.wasm -o docs/wasm/dist/gpu/katago.wasm
+          ls -lh docs/wasm/dist/gpu
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add docs/wasm/dist/gpu
+          git commit -m 'restore known-good GPU wasm' || true
+          git push origin HEAD:Gom2024
