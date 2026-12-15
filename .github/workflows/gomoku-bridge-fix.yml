@@ -1,0 +1,44 @@
+name: gomoku bridge fix
+on:
+  push:
+    paths:
+      - '.github/workflows/gomoku-bridge-fix.yml'
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: Patch page
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('docs/wasm/b10gpu.html')
+          s = p.read_text(encoding='utf-8')
+          old1 = "    const side = currentSide();\n    c = c || side;"
+          new1 = "    const side = currentSide();\n    c = side;"
+          if old1 not in s:
+              raise SystemExit('applyMove pattern missing')
+          s = s.replace(old1, new1)
+          old2 = "      if(cmd.type==='new'){S.human=cmd.human||1;S.ai=cmd.ai||2;S.seconds=cmd.seconds||1;newGame();}"
+          new2 = "      if(cmd.type==='new'){S.human=Number(cmd.human)||2;S.ai=Number(cmd.ai)||(3-S.human);S.seconds=Number(cmd.seconds)||1;S.moves=[];S.cursor=0;S.redo=[];S.gameOver=false;S.thinking=false;S.last=null;S.hint=null;S.bestline='';S.evalLast=null;S.turn=1;S.clock={1:0,2:0};S.turnStart=Date.now();S.req++;if(worker){try{worker.postMessage({type:'reset'});}catch(_){}}updateAll();if(S.ready&&S.ai===1){setTimeout(()=>aiMove(),50);}}"
+          if old2 not in s:
+              raise SystemExit('new pattern missing')
+          s = s.replace(old2, new2)
+          old3 = "      else if(cmd.type==='move'){applyMove(cmd.x,cmd.y,cmd.c,true); if(cmd.ask!==false) askEngine('move');}"
+          new3 = "      else if(cmd.type==='move'){const x=Number(cmd.x),y=Number(cmd.y);if(x>=0&&y>=0&&x<N&&y<N){const made=applyMove(x,y,currentSide(),true);if(made&&cmd.ask!==false&&!S.gameOver){setTimeout(()=>askEngine('move'),30);}}}"
+          if old3 not in s:
+              raise SystemExit('move pattern missing')
+          s = s.replace(old3, new3)
+          p.write_text(s, encoding='utf-8')
+          PY
+      - name: Commit
+        run: |
+          git config user.name github-actions
+          git config user.email actions@github.com
+          git add docs/wasm/b10gpu.html
+          git commit -m "fix(gomoku): deterministic colors and remote reset" || true
+          git push
