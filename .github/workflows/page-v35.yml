@@ -1,0 +1,23 @@
+name: Publish page v35 remote bridge
+on:
+  push:
+    paths:
+      - .github/trigger-page35
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: Patch page
+        run: |
+          python3 .github/scripts/page_v35.py
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/b10gpu.html
+          git commit -m 'feat: page v35 localstorage remote bridge' || true
+          git pull --rebase origin Gom2024 || true
+          git push origin HEAD:Gom2024
