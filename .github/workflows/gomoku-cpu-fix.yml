@@ -1,0 +1,36 @@
+name: gomoku cpu fix
+on:
+  push:
+    paths:
+      - '.github/workflows/gomoku-cpu-fix.yml'
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: Reduce threads
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('docs/wasm/b10gpu.html')
+          s = p.read_text(encoding='utf-8')
+          s = s.replace('<b id="threads">8</b>', '<b id="threads">2</b>')
+          s = s.replace('threads: 8, style:', 'threads: 2, style:')
+          s = s.replace("modalSeg('threads', [[4, '4'], [8, '8'], [12, '12'], [16, '16']])", "modalSeg('threads', [[1, '1'], [2, '2'], [4, '4']])")
+          p.write_text(s, encoding='utf-8')
+          c = Path('docs/wasm/dist/gtp-wasm-nn3.cfg')
+          t = c.read_text(encoding='utf-8')
+          t = t.replace('numSearchThreads = 8', 'numSearchThreads = 2')
+          c.write_text(t, encoding='utf-8')
+          PY
+      - name: Commit
+        run: |
+          git config user.name github-actions
+          git config user.email actions@github.com
+          git add docs/wasm/b10gpu.html docs/wasm/dist/gtp-wasm-nn3.cfg
+          git commit -m "perf(gomoku): cap search threads to 2 to stop CPU spin" || true
+          git push
