@@ -1,0 +1,21 @@
+name: worker-v8
+on:
+  push:
+    paths:
+      - .github/trigger-worker-v8
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/worker_v8.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add docs/wasm/engine-worker-b10gomoku-v8.js docs/wasm/gpu-worker-b10gomoku-v2.js docs/wasm/b10gpu.html .github/scripts/worker_v8.py
+          git commit -m "worker v8 input debug" || true
+          git push origin HEAD:Gom2024
