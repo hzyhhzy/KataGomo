@@ -1,0 +1,23 @@
+name: gomoku menu copy
+on:
+  push:
+    paths:
+      - '.github/workflows/gomoku-menu-copy.yml'
+permissions:
+  contents: write
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: Copy page
+        run: cp docs/wasm/b10gpu.html docs/wasm/b10gpu-menu.html
+      - name: Commit
+        run: |
+          git config user.name github-actions
+          git config user.email actions@github.com
+          git add docs/wasm/b10gpu-menu.html
+          git commit -m "chore: menu-fix page copy" || true
+          git push
