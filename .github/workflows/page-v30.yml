@@ -1,0 +1,23 @@
+name: Publish page v30 bind Module kgGpuEval
+on:
+  push:
+    paths:
+      - .github/trigger-page30
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: Patch page and worker
+        run: |
+          python3 .github/scripts/page_v30.py
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/b10gpu.html docs/wasm/engine-worker-b10gomoku-v20.js
+          git commit -m 'fix: bind Module.kgGpuEval to worker bridge' || true
+          git pull --rebase origin Gom2024 || true
+          git push origin HEAD:Gom2024
