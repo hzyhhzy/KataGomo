@@ -1,0 +1,21 @@
+name: worker-v17
+on:
+  push:
+    paths:
+      - .github/trigger-worker-v17
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/worker_v17.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add docs/wasm/engine-worker-b10gomoku-v13.js docs/wasm/b10gpu.html .github/scripts/worker_v17.py
+          git commit -m 'engine v13 gpu19' || true
+          git push origin HEAD:Gom2024
