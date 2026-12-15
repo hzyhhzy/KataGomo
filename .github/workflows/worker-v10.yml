@@ -1,0 +1,22 @@
+name: worker-v10
+on:
+  push:
+    paths:
+      - .github/trigger-worker-v10
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: python3 .github/scripts/worker_v10.py && node --check docs/wasm/gpu-worker-b10gomoku-v2.js
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add docs/wasm/gpu-worker-b10gomoku-v2.js
+          git commit -m "fix gpu worker syntax" || true
+          git pull --rebase origin Gom2024 || true
+          git push origin HEAD:Gom2024
