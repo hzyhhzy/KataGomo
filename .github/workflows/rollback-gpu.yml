@@ -1,0 +1,21 @@
+name: rollback-gpu-dist
+on:
+  push:
+    paths:
+      - .github/trigger-rollback
+permissions:
+  contents: write
+jobs:
+  r:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - run: |
+          git checkout 8b0ebbbd3b2d8983a684fba979ab4bc91a73854e -- docs/wasm/dist/gpu
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add docs/wasm/dist/gpu
+          git commit -m 'revert gpu dist to last known build' || true
+          git push origin HEAD:Gom2024
