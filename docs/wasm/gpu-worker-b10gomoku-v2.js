@@ -764,19 +764,19 @@ async function runShared(msg) { self.__directPort=1;
   try {
     if (!GPU.ready || !WASM_F32) throw new Error('gpu wasm not ready');
     const n = Math.max(1, Math.min(16, msg.batch || 1));
-    const spOff = msg.spatial >> 2;
-    const glOff = msg.global >> 2;
-    const polOff = msg.policy >> 2;
-    const valOff = msg.value >> 2;
+    const spOff = GPU_IN;
+    const glOff = GPU_IN + 22*225*n;
+    const polOff = GPU_IN + 22*225*n + 39*n;
+    const polOff2 = GPU_IN + 22*225*n + 39*n; const valOff = polOff2 + 225*n;
     const GN = GPU.meta.global || 19;
     const jobs = [];
     for (let i = 0; i < n; i++) {
-      const spRaw = WASM_F32.subarray(spOff + i*22*225, spOff + (i+1)*22*225);
+      const spRaw = F32.subarray(spOff + i*22*225, spOff + (i+1)*22*225);
       const spatial = new Float32Array(22*225);
       for (let p = 0; p < 225; p++) for (let c = 0; c < 22; c++) spatial[c*225+p] = spRaw[p*22+c];
-      const global = WASM_F32.subarray(glOff + i*GN, glOff + (i+1)*GN);
-      const outPolicy = WASM_F32.subarray(polOff + i*225, polOff + (i+1)*225);
-      const outValue = WASM_F32.subarray(valOff + i*3, valOff + (i+1)*3);
+      const global = F32.subarray(glOff + i*GN, glOff + (i+1)*GN);
+      const outPolicy = F32.subarray(polOff + i*225, polOff + (i+1)*225);
+      const outValue = F32.subarray(valOff + i*3, valOff + (i+1)*3);
       jobs.push(requestEval({spatial, global, outPolicy, outValue}));
     }
     await Promise.all(jobs);
