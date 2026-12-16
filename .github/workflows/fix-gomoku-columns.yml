@@ -1,0 +1,23 @@
+name: fix-gomoku-columns
+on:
+  push:
+    branches: [Gom2024]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Gom2024
+      - name: Include I column in gomoku coordinates
+        run: |
+          sed -i 's/ABCDEFGHJKLMNOPQRSTUVWXYZ/ABCDEFGHIJKLMNOPQRSTUVWXYZ/g' docs/wasm/b10gpu.html
+          if git diff --quiet; then echo 'no changes'; exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/wasm/b10gpu.html
+          git commit -m 'fix: include I column in gomoku coordinates'
+          git push
