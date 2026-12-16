@@ -1,0 +1,27 @@
+name: repo cleanup 2
+on:
+  push:
+    paths:
+      - '.github/workflows/repo-cleanup2.yml'
+permissions:
+  contents: write
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete remaining unrelated branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          default=$(gh api "repos/${GITHUB_REPOSITORY}" --jq .default_branch)
+          gh api "repos/${GITHUB_REPOSITORY}/branches" --paginate --jq '.[].name' > /tmp/branches.txt
+          while IFS= read -r b; do
+            [ -z "$b" ] && continue
+            if [ "$b" = "Gom2024" ] || [ "$b" = "$default" ] || [ "$b" = "gh-pages" ]; then
+              echo "keep $b"
+              continue
+            fi
+            echo "deleting $b"
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/$b" || echo "retry $b"
+            sleep 0.4
+          done < /tmp/branches.txt
