@@ -1175,7 +1175,8 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
         const RAW = 'https://raw.githubusercontent.com/nana-smy/KataGomo/Gom2024/docs/wasm/dist/model-chunks/';
         const CDN = 'https://ghfast.top/' + RAW;
         const CDN_DIRECT = 'dist/model-chunks/';
-        const SINGLE = B10 ? 'https://ghfast.top/https://raw.githubusercontent.com/nana-smy/KataGomo/Gom2024/docs/wasm/dist/b10.txt.gz' : 'https://ghfast.top/https://raw.githubusercontent.com/nana-smy/KataGomo/Gom2024/docs/wasm/dist/b10_freestyle15x.bin.gz';
+        const RAW_SINGLE = 'https://raw.githubusercontent.com/nana-smy/KataGomo/Gom2024/docs/wasm/dist/' + (B10 ? 'b10.txt.gz' : 'b10_freestyle15x.bin.gz');
+        const SINGLE = 'https://ghfast.top/' + RAW_SINGLE;
         const TOTAL = B10 ? 14466254 : 6185764, N = B10 ? 0 : 0;
         const isLocal = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
         const idbOpen = () => new Promise(res => {
@@ -1223,8 +1224,11 @@ if(!crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigato
           if (buf) idbPut(buf.buffer);
         }
         if (!buf) {
-          const res = await fetch(url);
-          if (!res.ok) throw new Error('权重 HTTP ' + res.status);
+          let res = null;
+          for (const src of (isLocal ? [url] : [SINGLE, url])) {
+            try { const r = await fetch(src); if (r.ok) { res = r; break; } } catch (_) {}
+          }
+          if (!res) throw new Error('权重下载失败');
           const total = +(res.headers.get('content-length') || 0);
           const chunks = []; let got = 0;
           if (res.body) {
