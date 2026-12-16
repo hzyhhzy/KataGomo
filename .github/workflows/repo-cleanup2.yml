@@ -13,6 +13,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          echo "round 2"
           default=$(gh api "repos/${GITHUB_REPOSITORY}" --jq .default_branch)
           gh api "repos/${GITHUB_REPOSITORY}/branches" --paginate --jq '.[].name' > /tmp/branches.txt
           while IFS= read -r b; do
