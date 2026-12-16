@@ -1,0 +1,18 @@
+name: repo meta
+on:
+  push:
+    paths:
+      - '.github/workflows/repo-meta.yml'
+permissions:
+  contents: write
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Update description and homepage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}" \
+            -f description="浏览器版 15 路五子棋：KataGo C++/WASM 搜索 + WebGPU b10 模型 + Miuix UI，GitHub Pages 在线对弈。" \
+            -f homepage="https://nana-smy.github.io/KataGomo/wasm/b10gpu.html"
