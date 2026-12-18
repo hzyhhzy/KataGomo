@@ -3,8 +3,25 @@ name: Build KataGomo GPU WASM
 on:
   workflow_dispatch:
   push:
+    branches: [Gom2024, rule/bridge-rule-local]
     paths:
-      - '.github/trigger-gpu'
+      - 'cpp/wasm_bridge.cpp'
+      - 'cpp/game/board.cpp'
+      - 'cpp/game/boardhistory.cpp'
+      - 'docs/wasm/engine-worker-b10gomoku-v21.js'
+      - 'docs/wasm/b10gpu.html'
+      - 'docs/wasm/b10gpu-menu.html'
+      - '.github/workflows/build-gpu.yml'
+  pull_request:
+    branches: [Gom2024]
+    paths:
+      - 'cpp/wasm_bridge.cpp'
+      - 'cpp/game/board.cpp'
+      - 'cpp/game/boardhistory.cpp'
+      - 'docs/wasm/engine-worker-b10gomoku-v21.js'
+      - 'docs/wasm/b10gpu.html'
+      - 'docs/wasm/b10gpu-menu.html'
+      - '.github/workflows/build-gpu.yml'
 
 permissions:
   contents: write
@@ -15,8 +32,9 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: Gom2024
+
+      - name: Check active worker syntax
+        run: node --check docs/wasm/engine-worker-b10gomoku-v21.js
 
       - name: Enable WebGPU fast path in source
         run: |
@@ -64,6 +82,7 @@ jobs:
         run: node tools/patch_katago_sab.js wasm-dist/katago.js
 
       - name: Publish to Pages dist/gpu
+        if: github.ref == 'refs/heads/Gom2024'
         run: |
           if [ ! -f wasm-dist/katago.wasm ]; then echo 'missing wasm'; exit 1; fi
           mkdir -p docs/wasm/dist/gpu
