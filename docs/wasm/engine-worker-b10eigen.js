@@ -1,4 +1,4 @@
-importScripts('dist/katago.js');
+importScripts('dist/katago.js?v=rule1');
 let M=null, ready=false, board=15;
 let gpuWorker=null, GPUReady=false, SAB=null, CTRL=null, F32=null;
 const GPU_IN=4, MAXB=16;
@@ -73,13 +73,14 @@ self.onmessage=async(e)=>{
         mb=new Uint8Array(got);let o=0;for(const c of chunks){mb.set(c,o);o+=c.length;}
       }
       postMessage({type:'progress',pct:d.modelBuffer?92:88,text:'配置运行时…'});
-      const KB='20261212nano';
+      const KB='rule1';
       const cfg=await (await fetch(d.cfg+'?v='+KB)).text();
       M=await createKataGo({mainScriptUrlOrBlob:new URL('dist/katago.js?v='+KB,self.location.href).href,locateFile:f=>new URL('dist/'+f+'?v='+KB,self.location.href).href,print:m=>console.log('[kata]',m),printErr:m=>console.error('[kata]',m)});
       const mpath=d.modelIsText?'/model.txt.gz':'/model.bin.gz';
       M.FS.writeFile(mpath,mb);M.FS.writeFile('/gtp.cfg',cfg);
       postMessage({type:'progress',pct:94,text:'加载搜索基线模型…'});
-      const rc=M.ccall('kg_init','number',['string','string','number','number'],[mpath,'/gtp.cfg',board,Math.min(8,Math.max(1,Number(d.threads)||8))]);
+      const ruleId = d.rule || 'freestyle';
+      const rc=M.ccall('kg_init','number',['string','string','number','number','string'],[mpath,'/gtp.cfg',board,Math.min(8,Math.max(1,Number(d.threads)||8)),ruleId]);
       if(rc!==0){postMessage({type:'error',error:M.ccall('kg_last_error','string',[],[])});return;}
       if(GPUReady && gpuWorker){ gpuWorker.postMessage({type:'wasm', buffer:M.HEAPF32.buffer}); gpuWorker.postMessage({type:'bench',n:16}); await new Promise(r=>setTimeout(r,260)); }
       M.ccall('kg_set_gpu_enabled','number',['number'],[GPUReady?1:0]);

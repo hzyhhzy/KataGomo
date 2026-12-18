@@ -12,6 +12,7 @@
 #include "program/setup.h"
 
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -44,15 +45,27 @@ static vector<string> split(const string& s, char delim) {
   return out;
 }
 
+static int basicRuleFromWebId(const char* ruleId) {
+  string upper;
+  if(ruleId != nullptr) {
+    for(const char* p = ruleId; *p != '\0'; ++p) upper.push_back((char)toupper((unsigned char)*p));
+  }
+  if(upper == "STANDARD") return Rules::BASICRULE_STANDARD;
+  if(upper == "RENJU") return Rules::BASICRULE_RENJU;
+  // Swap2 / Soosorv-8 are opening protocols; until the protocol state machine is
+  // implemented, they run on the freestyle battle rules.
+  return Rules::BASICRULE_FREESTYLE;
+}
+
 static Loc parseCoord(const string& raw, int boardSize) {
   string s = raw;
   while(!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(s.begin());
   while(!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.pop_back();
   if(s == "pass" || s == "PASS") return Board::PASS_LOC;
   if(s.size() < 2) return Board::NULL_LOC;
-  const char* letters = "ABCDEFGHJKLMNOPQRSTUVWXYZ";
+  const char* letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
   int x = -1;
-  for(int i=0;i<25;i++) if(s[0] == letters[i] || s[0] == (char)(letters[i] + 32)) { x = i; break; }
+  for(int i=0;i<26;i++) if(s[0] == letters[i] || s[0] == (char)(letters[i] + 32)) { x = i; break; }
   if(x < 0 || x >= boardSize) return Board::NULL_LOC;
   int num = atoi(s.c_str()+1);
   int y = boardSize - num;
@@ -62,7 +75,7 @@ static Loc parseCoord(const string& raw, int boardSize) {
 
 extern "C" {
 
-int kg_init(const char* modelPath, const char* configPath, int boardSize, int threads) {
+int kg_init(const char* modelPath, const char* configPath, int boardSize, int threads, const char* ruleId) {
   try {
     g_lastError.clear();
     g_boardSize = boardSize;
@@ -71,6 +84,7 @@ int kg_init(const char* modelPath, const char* configPath, int boardSize, int th
     g_logger.reset(new Logger(g_cfg.get()));
     g_rand.reset(new Rand());
     Rules rules = Setup::loadSingleRules(*g_cfg);
+    rules.basicRule = basicRuleFromWebId(ruleId);
     SearchParams params = Setup::loadSingleParams(*g_cfg, Setup::SETUP_FOR_GTP);
     if(threads > 0) params.numThreads = threads;
     Setup::initializeSession(*g_cfg);
