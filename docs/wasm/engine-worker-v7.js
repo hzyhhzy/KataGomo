@@ -74,7 +74,7 @@ self.onmessage=async(e)=>{
       const mpath=d.modelIsText?'/model.txt.gz':'/model.bin.gz';
       M.FS.writeFile(mpath,mb);M.FS.writeFile('/gtp.cfg',cfg);
       postMessage({type:'progress',pct:94,text:'加载搜索基线模型…'});
-      const rc=M.ccall('kg_init','number',['string','string','number','number'],[mpath,'/gtp.cfg',board,Math.min(8,Math.max(1,Number(d.threads)||8))]);
+      const rc=M.ccall('kg_init','number',['string','string','number','number','string'],[mpath,'/gtp.cfg',board,Math.min(8,Math.max(1,Number(d.threads)||8)), d.rule || 'freestyle']);
       if(rc!==0){postMessage({type:'error',error:M.ccall('kg_last_error','string',[],[])});return;}
       if(GPUReady && gpuWorker) gpuWorker.postMessage({type:'wasm', buffer:M.HEAPF32.buffer});
       M.ccall('kg_set_gpu_enabled','number',['number'],[GPUReady?1:0]);

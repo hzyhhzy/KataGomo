@@ -1276,7 +1276,7 @@ body.debug .debug-bar{display:flex}
       if (d.type === 'result') onEngineResult(d);
     };
     worker.onerror = e => { appendLog('WORKER ' + (e.message || 'error')); setStatus('Worker 错误：' + (e.message || 'unknown')); };
-    worker.postMessage({type: 'init', model: 'dist/tworule_20x_b18.bin.gz', cfg: 'dist/gtp-wasm.cfg', board: N, threads: S.threads, modelBuffer: S.modelBuffer, modelIsText: false, nnWorker: ''});
+    worker.postMessage({type: 'init', model: 'dist/tworule_20x_b18.bin.gz', cfg: 'dist/gtp-wasm.cfg', board: N, threads: S.threads, rule: S.rule || 'freestyle', modelBuffer: S.modelBuffer, modelIsText: false, nnWorker: ''});
   }
 
   // ---------- new/seek/undo ----------
@@ -1430,15 +1430,18 @@ body.debug .debug-bar{display:flex}
     ];
     return '<div class="rule-grid">' + list.map(r =>
       '<label class="rule-opt ' + (S.rule === r[0] ? 'on' : '') + '"><span><span class="rname">' + r[1] + '</span><br><span class="rdesc">' + r[2] + '</span></span><input type="radio" name="rule" value="' + r[0] + '" ' + (S.rule === r[0] ? 'checked' : '') + '></label>').join('') +
-      '</div><div class="set-note">标准/有禁手规则由前端判定；WASM 引擎内部仍按 FREESTYLE 搜索，棋力评估可能受影响。</div>' +
+      '</div><div class="set-note">无禁手/标准/有禁手已传入 WASM 引擎参与搜索；Swap2、Soosorv-8 暂按自由规则对局，开局交换协议尚未接入。</div>' +
       '<div class="modal-actions"><button class="btn wide" data-act="close">取消</button><button class="btn primary wide" data-act="apply-rule">应用规则</button></div>';
   }
   function applyRule() {
     const r = $('modalBody').querySelector('input[name=rule]:checked');
     if (!r) return;
+    const oldRule = S.rule;
     S.rule = r.value;
     $('menuNote').textContent = ruleName() + ' · ' + N + '×' + N;
-    closeModal(); newGame();
+    closeModal();
+    newGame();
+    if (oldRule !== S.rule) initWorker();
   }
   function loadHTML() {
     return '<div class="load-file"><input type="file" id="loadFile" accept=".sgf,.txt,application/x-go-sgf"></div>' +
