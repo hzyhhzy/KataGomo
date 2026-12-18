@@ -150,7 +150,7 @@ const char* kg_genmove(const char* movesCsv, int pla, double seconds, int applyM
       g_curToPlay = P_BLACK;
     }
     for(size_t i=g_curMoves.size(); i<target.size(); i++) {
-      if(!g_bot->makeMove(target[i], g_curToPlay)) {
+      if(!g_bot->isLegalStrict(target[i], g_curToPlay) || !g_bot->makeMove(target[i], g_curToPlay)) {
         snprintf(g_result, sizeof(g_result), "{\"error\":\"illegal move\"}");
         return g_result;
       }

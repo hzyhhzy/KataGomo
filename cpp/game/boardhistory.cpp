@@ -190,6 +190,9 @@ bool BoardHistory::isLegal(const Board& board, Loc moveLoc, Player movePla) cons
   if(!board.isLegal(moveLoc,movePla))
     return false;
 
+  if(rules.basicRule == Rules::BASICRULE_RENJU && movePla == P_BLACK && board.isForbidden(moveLoc))
+    return false;
+
   return true;
 }
 
