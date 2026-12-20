@@ -143,11 +143,15 @@ __device__ __forceinline__ void mma_f16_16816(uint32_t d[2], const uint32_t a[4]
 }
 
 __device__ __forceinline__ void mma_fp8_f16_16832(uint32_t d[2], const uint32_t a[4], const uint32_t b[2]) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 890)
   asm volatile(
     "mma.sync.aligned.m16n8k32.row.col.f16.e4m3.e4m3.f16 "
     "{%0,%1}, {%2,%3,%4,%5}, {%6,%7}, {%0,%1};\n"
     : "+r"(d[0]), "+r"(d[1])
     : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
+#else
+  (void)d; (void)a; (void)b;
+#endif
 }
 
 __device__ __forceinline__ void mma_s8_16832(int32_t d[4], const uint32_t a[4], const uint32_t b[2]) {
@@ -7918,6 +7922,11 @@ struct FastCudaFullEngineImpl {
     int ccMajor = 0, ccMinor = 0;
     FC_CHECK_CUDA(cudaDeviceGetAttribute(&ccMajor, cudaDevAttrComputeCapabilityMajor, gpuIdx));
     FC_CHECK_CUDA(cudaDeviceGetAttribute(&ccMinor, cudaDevAttrComputeCapabilityMinor, gpuIdx));
+    if (ccMajor < 8) {
+      throw std::runtime_error(
+        "FastCudaFullEngine: requires SM 8.0+ (Ampere/Ada/Blackwell), got SM " +
+        std::to_string(ccMajor) + "." + std::to_string(ccMinor));
+    }
     const bool isSm120 = (ccMajor >= 10);
     isSm120Dev = isSm120;
     multiStream = (concurrentStreams >= 2);
