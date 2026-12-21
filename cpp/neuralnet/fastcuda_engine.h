@@ -12,7 +12,7 @@ typedef struct CUstream_st* cudaStream_t;
 namespace fc {
 
 enum class FastCudaMode {
-  AUTO = -1,                // Unified zero-calib PERFECT (<= 0.005) default: SM 12.0+ perf_int8_mx8 across all models (C=256 & C=384); SM 8.9 int8
+  AUTO = -1,                // Prefer the packed trunk for compatible B24/B36 models.
   MXFP8 = 0,                // Zero-calib all-MXFP8 + FP16 MegaAttn-V3
   PERF_DN_NVFP4 = 1,        // 36L DOWN GPTQ-NVFP4 + MXFP8 + FP16 MegaAttn-V3 (C384)
   PERF_HYB16_NVFP4 = 2,     // Mid-16L Fused Dual-FFN NVFP4 + 36L DOWN NVFP4 + FP16 MegaAttn-V3 (C384)
@@ -26,6 +26,8 @@ enum class FastCudaMode {
   PERF_INT8_DN4 = 10,       // Zero-calib Fused INT8 (QKV + Dual-FFN->NVFP4) + MXFP8/INT8 OUT + RTN NVFP4 DOWN + FP16 Attn
   PERF_INT8_NV4 = 11,       // Zero-calib Fused INT8 QKV + Hybrid OUT + RTN NVFP4 Dual-FFN V2 + RTN NVFP4/MXFP8 DOWN + FP16 Attn
   PERF_NV4_ALL = 12,        // Zero-calib RHT16 NVFP4 QKV (edge INT8) + Hybrid OUT + RTN NVFP4 Dual-FFN V2 + RTN NVFP4 DOWN + FP16 Attn
+  B36 = 13,                 // Resolved AUTO path for clipped B36, 15x15 only.
+  B24 = 14,                 // Resolved AUTO path for unclipped B24, 15x15 or 19x19.
 };
 
 const char* modeToString(FastCudaMode mode);
@@ -71,6 +73,7 @@ struct HostLayerDesc {
 };
 
 struct HostModelData {
+  std::string modelSha256;  // Empty disables sharing between handles.
   int numInputChannels = 22;
   int numGlobalChannels = 39;
   int trunkChannels = 384;   // Supported: 256 or 384

@@ -638,17 +638,18 @@ elseif(USE_BACKEND STREQUAL "ONNX-DIRECTML")
     neuralnet/onnxbackend_directml.cpp
     )
 elseif(USE_BACKEND STREQUAL "FASTCUDA")
-  message(STATUS "-DUSE_BACKEND=FASTCUDA, using standalone SM 8.9 / SM 12.0 fused INT8/MXFP8/NVFP4 backend (zero cuDNN / zero CUTLASS).")
+  message(STATUS "-DUSE_BACKEND=FASTCUDA, using standalone SM 8.6 / SM 8.9 / SM 12.0 fused INT8/FP8/MXFP8/NVFP4 backend (zero cuDNN / zero CUTLASS).")
   enable_language(CUDA)
   add_library(katago_fastcuda_kernels OBJECT
-    neuralnet/fastcuda_kernels.cu)
+    neuralnet/fastcuda_kernels.cu
+    neuralnet/fastcuda_packed.cu)
   set_target_properties(katago_fastcuda_kernels PROPERTIES
     CUDA_ARCHITECTURES OFF
     CUDA_STANDARD 17
     CUDA_STANDARD_REQUIRED ON
     POSITION_INDEPENDENT_CODE ON)
   target_compile_options(katago_fastcuda_kernels PRIVATE
-    $<$<COMPILE_LANGUAGE:CUDA>:-O3;--use_fast_math;--threads=0;-gencode=arch=compute_89,code=sm_89;-gencode=arch=compute_120a,code=sm_120a>)
+    $<$<COMPILE_LANGUAGE:CUDA>:-O3;--use_fast_math;--threads=0;-gencode=arch=compute_86,code=sm_86;-gencode=arch=compute_89,code=sm_89;-gencode=arch=compute_120a,code=sm_120a>)
   target_include_directories(katago_fastcuda_kernels PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/neuralnet")

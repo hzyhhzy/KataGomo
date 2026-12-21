@@ -192,7 +192,7 @@ string Version::getKataGoVersionFullInfo() {
   out << "Compiled with CUDA version " << STRINGIFY2(CUDA_TARGET_VERSION) << endl;
 #endif
 #elif defined(USE_FASTCUDA_BACKEND)
-  out << "Using FastCUDA (SM 8.9+ Ada/Blackwell) backend" << endl;
+  out << "Using FastCUDA (SM 8.6 / SM 8.9 / SM 12.0) backend" << endl;
 #if defined(CUDA_TARGET_VERSION)
 #define STRINGIFY(x) #x
 #define STRINGIFY2(x) STRINGIFY(x)

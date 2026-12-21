@@ -76,6 +76,7 @@ void buildHostModelData(const ModelDesc& desc, fc::HostModelData& out) {
     throw StringError("FastCUDA backend requires paired Attention + FFN transformer blocks");
 
   out = fc::HostModelData();
+  out.modelSha256 = desc.sha256;
   out.numInputChannels = 22;
   out.numGlobalChannels = 39;
   out.trunkChannels = C;
