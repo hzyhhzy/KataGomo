@@ -1,5 +1,7 @@
 ***2023.1.8 Engine based on Katago 1.12 start Modifying***   
 
+[FastCUDA · 五子棋 B36 和 B24 三卡实测与配置](docs/fastcuda-20261221/README.md) · 2026-12-21
+
 This branch(BWnoscore2023) removed komi and score
 Branch "BW2023" reserved komi and score
   
