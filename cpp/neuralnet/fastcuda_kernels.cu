@@ -1,4 +1,5 @@
 #include "fastcuda_engine.h"
+#include "fastcuda_packed.h"
 #include "activations.h"
 
 #include <algorithm>
@@ -6132,9 +6133,6 @@ struct DenseGemmPlan {
     FC_CHECK_LT(cublasLtMatmulPreferenceSetAttribute(pref, CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wsSize, sizeof(wsSize)));
     const int kMax = 16;
     cublasLtMatmulHeuristicResult_t res[kMax];
-    int nRes = 0;
-    FC_CHECK_LT(cublasLtMatmulAlgoGetHeuristic(lt, desc, layA, layB, layC, layC, pref, kMax, res, &nRes));
-
     float alphaF = 1.0f, betaF = 0.0f;
     __half alphaH = __float2half(1.0f), betaH = __float2half(0.0f);
     const void* aPtr = scaleFp16 ? (const void*)&alphaH : (const void*)&alphaF;
@@ -6147,23 +6145,39 @@ struct DenseGemmPlan {
     FC_CHECK_CUDA(cudaEventCreate(&e0));
     FC_CHECK_CUDA(cudaEventCreate(&e1));
 
-    for (int i = 0; i < nRes; i++) {
-      if (res[i].state != CUBLAS_STATUS_SUCCESS) continue;
-      int32_t splitK = 1;
-      size_t attrSz = 0;
-      if (cublasLtMatmulAlgoConfigGetAttribute(&res[i].algo, CUBLASLT_ALGO_CONFIG_SPLITK_NUM, &splitK, sizeof(splitK), &attrSz) == CUBLAS_STATUS_SUCCESS && splitK > 1)
-        continue;
-      if (cublasLtMatmul(lt, desc, aPtr, dummyB, layA, dummyA, layB, bPtr, dummyC, layC, dummyC, layC, &res[i].algo, ws, wsSize, st) != CUBLAS_STATUS_SUCCESS)
-        continue;
-      FC_CHECK_CUDA(cudaStreamSynchronize(st));
-      FC_CHECK_CUDA(cudaEventRecord(e0, st));
-      for (int r = 0; r < 10; r++)
-        FC_CHECK_LT(cublasLtMatmul(lt, desc, aPtr, dummyB, layA, dummyA, layB, bPtr, dummyC, layC, dummyC, layC, &res[i].algo, ws, wsSize, st));
-      FC_CHECK_CUDA(cudaEventRecord(e1, st));
-      FC_CHECK_CUDA(cudaEventSynchronize(e1));
-      float ms = 0.0f;
-      FC_CHECK_CUDA(cudaEventElapsedTime(&ms, e0, e1));
-      if (ms < bestMs) { bestMs = ms; bestIdx = i; }
+    auto tryCandidates = [&]() {
+      int nRes = 0;
+      FC_CHECK_LT(cublasLtMatmulAlgoGetHeuristic(lt, desc, layA, layB, layC, layC, pref, kMax, res, &nRes));
+      for (int i = 0; i < nRes; i++) {
+        if (res[i].state != CUBLAS_STATUS_SUCCESS || res[i].workspaceSize > wsSize) continue;
+        int32_t splitK = 1;
+        size_t attrSz = 0;
+        if (cublasLtMatmulAlgoConfigGetAttribute(&res[i].algo, CUBLASLT_ALGO_CONFIG_SPLITK_NUM, &splitK, sizeof(splitK), &attrSz) == CUBLAS_STATUS_SUCCESS && splitK > 1)
+          continue;
+        if (cublasLtMatmul(lt, desc, aPtr, dummyB, layA, dummyA, layB, bPtr, dummyC, layC, dummyC, layC, &res[i].algo, ws, wsSize, st) != CUBLAS_STATUS_SUCCESS)
+          continue;
+        FC_CHECK_CUDA(cudaStreamSynchronize(st));
+        FC_CHECK_CUDA(cudaEventRecord(e0, st));
+        for (int r = 0; r < 10; r++)
+          FC_CHECK_LT(cublasLtMatmul(lt, desc, aPtr, dummyB, layA, dummyA, layB, bPtr, dummyC, layC, dummyC, layC, &res[i].algo, ws, wsSize, st));
+        FC_CHECK_CUDA(cudaEventRecord(e1, st));
+        FC_CHECK_CUDA(cudaEventSynchronize(e1));
+        float ms = 0.0f;
+        FC_CHECK_CUDA(cudaEventElapsedTime(&ms, e0, e1));
+        if (ms < bestMs) { bestMs = ms; bestIdx = i; }
+      }
+    };
+    tryCandidates();
+    if (bestIdx < 0) {
+      // Some small stem matrices get exclusively split-K suggestions
+      // (e.g. M=1408, N=K=256 on SM89). Preserve deterministic reductions
+      // and the selected compute type. Asking for more results alone may
+      // still return only split-K algorithms.
+      const uint32_t noReduction = CUBLASLT_REDUCTION_SCHEME_NONE;
+      FC_CHECK_LT(cublasLtMatmulPreferenceSetAttribute(
+        pref, CUBLASLT_MATMUL_PREF_REDUCTION_SCHEME_MASK, &noReduction, sizeof(noReduction)
+      ));
+      tryCandidates();
     }
 
     FC_CHECK_CUDA(cudaEventDestroy(e0));
@@ -6172,7 +6186,8 @@ struct DenseGemmPlan {
     cublasLtMatmulPreferenceDestroy(pref);
 
     if (bestIdx < 0) {
-      throw std::runtime_error("FastCUDA DenseGemmPlan: no valid cuBLASLt heuristic found");
+      throw std::runtime_error("FastCUDA DenseGemmPlan: no valid cuBLASLt heuristic found (M=" +
+        std::to_string(M) + " N=" + std::to_string(N) + " K=" + std::to_string(K) + ")");
     }
     algo = res[bestIdx].algo;
     g_denseAlgoCache[cacheKey] = algo;
@@ -6386,6 +6401,8 @@ float packMatrixNvfp4RtnOnGpu(
 // ============================================================================
 
 const char* modeToString(FastCudaMode mode) {
+  if (mode == FastCudaMode::B24) return "b24";
+  if (mode == FastCudaMode::B36) return "b36";
   switch (mode) {
     case FastCudaMode::AUTO:               return "auto";
     case FastCudaMode::MXFP8:              return "mxfp8";
@@ -6471,6 +6488,8 @@ bool loadQuantSidecar(const std::string& path, QuantSidecarData& out, std::strin
 // ============================================================================
 
 struct FastCudaFullEngineImpl {
+  std::shared_ptr<PackedTrunk> packedTrunk;
+
   int gpuIdx = 0;
   int boardLen = 15;
   int S = 225;
@@ -6549,7 +6568,7 @@ struct FastCudaFullEngineImpl {
 
   // Mask buffers (when hasMask == true)
   uint8_t*  d_mask_u8 = nullptr;   // [Mp]
-  uint32_t* d_mask_bits = nullptr; // [microB * 8]
+  uint32_t* d_mask_bits = nullptr; // [microB, ceil(S / 32)]
   float*    d_mask_sum = nullptr;  // [microB]
 
   // L2-resident chunk activation buffers
@@ -7626,47 +7645,7 @@ struct FastCudaFullEngineImpl {
     }
   }
 
-  void enqueueChunk(int chunkIdx, cudaStream_t s) {
-    const int bOff = chunkIdx * microB;
-
-    // 0. Extract mask if HAS_MASK
-    if (hasMask) {
-      if (boardLen == 15) {
-        if (inputsUseNHWC) extractMaskKernel<true,  15><<<microB, 256, 0, s>>>(d_in_spatial, d_mask_u8, d_mask_bits, d_mask_sum, bOff, microB);
-        else               extractMaskKernel<false, 15><<<microB, 256, 0, s>>>(d_in_spatial, d_mask_u8, d_mask_bits, d_mask_sum, bOff, microB);
-      } else {
-        if (inputsUseNHWC) extractMaskKernel<true,  19><<<microB, 256, 0, s>>>(d_in_spatial, d_mask_u8, d_mask_bits, d_mask_sum, bOff, microB);
-        else               extractMaskKernel<false, 19><<<microB, 256, 0, s>>>(d_in_spatial, d_mask_u8, d_mask_bits, d_mask_sum, bOff, microB);
-      }
-    }
-
-    // 1. Stem: pack 3x3 spatial + global -> d_scratch [Mp, 256] FP16 -> FP16 GEMM -> d_h_chunk [Mp, C]
-    if (boardLen == 15) {
-      if (inputsUseNHWC) {
-        if (hasMask) stemPackKernel<true, true, 15><<<Mp, 128, 0, s>>>(d_in_spatial, d_in_global, d_mask_u8, d_scratch, bOff, microB, Mp);
-        else if (microB >= 48) stemPackSmemKernel<15, 1><<<dim3(microB + 1, 1), 256, 0, s>>>(d_in_spatial, d_in_global, d_scratch, bOff, microB, Mp);
-        else if (microB >= 24) stemPackSmemKernel<15, 2><<<dim3(microB + 1, 2), 256, 0, s>>>(d_in_spatial, d_in_global, d_scratch, bOff, microB, Mp);
-        else if (microB >= 12) stemPackSmemKernel<15, 6><<<dim3(microB + 1, 6), 256, 0, s>>>(d_in_spatial, d_in_global, d_scratch, bOff, microB, Mp);
-        else                   stemPackKernel<true, false, 15><<<Mp, 128, 0, s>>>(d_in_spatial, d_in_global, nullptr, d_scratch, bOff, microB, Mp);
-      } else {
-        if (hasMask) stemPackKernel<false, true,  15><<<Mp, 128, 0, s>>>(d_in_spatial, d_in_global, d_mask_u8, d_scratch, bOff, microB, Mp);
-        else         stemPackKernel<false, false, 15><<<Mp, 128, 0, s>>>(d_in_spatial, d_in_global, nullptr,   d_scratch, bOff, microB, Mp);
-      }
-    } else {
-      if (inputsUseNHWC) {
-        if (hasMask) stemPackKernel<true, true, 19><<<Mp, 128, 0, s>>>(d_in_spatial, d_in_global, d_mask_u8, d_scratch, bOff, microB, Mp);
-        else if (microB >= 48) stemPackSmemKernel<19, 1><<<dim3(microB + 1, 1), 256, 0, s>>>(d_in_spatial, d_in_global, d_scratch, bOff, microB, Mp);
-        else if (microB >= 24) stemPackSmemKernel<19, 2><<<dim3(microB + 1, 2), 256, 0, s>>>(d_in_spatial, d_in_global, d_scratch, bOff, microB, Mp);
-        else if (microB >= 12) stemPackSmemKernel<19, 6><<<dim3(microB + 1, 6), 256, 0, s>>>(d_in_spatial, d_in_global, d_scratch, bOff, microB, Mp);
-        else                   stemPackKernel<true, false, 19><<<Mp, 128, 0, s>>>(d_in_spatial, d_in_global, nullptr, d_scratch, bOff, microB, Mp);
-      } else {
-        if (hasMask) stemPackKernel<false, true,  19><<<Mp, 128, 0, s>>>(d_in_spatial, d_in_global, d_mask_u8, d_scratch, bOff, microB, Mp);
-        else         stemPackKernel<false, false, 19><<<Mp, 128, 0, s>>>(d_in_spatial, d_in_global, nullptr,   d_scratch, bOff, microB, Mp);
-      }
-    }
-    plan_stem_fp16.run(lt, ws, wsSize, d_scratch, d_w_stem, d_h_chunk, s);
-
-    // 2. Trunk Layers
+  void enqueueGenericTrunk(cudaStream_t s) {
     dim3 gridRms((Mp + 3) / 4);
     dim3 gridRmsWarp((Mp_alloc + 7) / 8);
     dim3 gridSwi(Mp);
@@ -7829,6 +7808,51 @@ struct FastCudaFullEngineImpl {
         }
       }
     }
+  }
+
+  void enqueueChunk(int chunkIdx, cudaStream_t s) {
+    const int bOff = chunkIdx * microB;
+
+    // 0. Extract mask if HAS_MASK
+    if (hasMask) {
+      if (boardLen == 15) {
+        if (inputsUseNHWC) extractMaskKernel<true,  15><<<microB, 256, 0, s>>>(d_in_spatial, d_mask_u8, d_mask_bits, d_mask_sum, bOff, microB);
+        else               extractMaskKernel<false, 15><<<microB, 256, 0, s>>>(d_in_spatial, d_mask_u8, d_mask_bits, d_mask_sum, bOff, microB);
+      } else {
+        if (inputsUseNHWC) extractMaskKernel<true,  19><<<microB, 256, 0, s>>>(d_in_spatial, d_mask_u8, d_mask_bits, d_mask_sum, bOff, microB);
+        else               extractMaskKernel<false, 19><<<microB, 256, 0, s>>>(d_in_spatial, d_mask_u8, d_mask_bits, d_mask_sum, bOff, microB);
+      }
+    }
+
+    // 1. Stem: pack 3x3 spatial + global -> d_scratch [Mp, 256] FP16 -> FP16 GEMM -> d_h_chunk [Mp, C]
+    if (boardLen == 15) {
+      if (inputsUseNHWC) {
+        if (hasMask) stemPackKernel<true, true, 15><<<Mp, 128, 0, s>>>(d_in_spatial, d_in_global, d_mask_u8, d_scratch, bOff, microB, Mp);
+        else if (microB >= 48) stemPackSmemKernel<15, 1><<<dim3(microB + 1, 1), 256, 0, s>>>(d_in_spatial, d_in_global, d_scratch, bOff, microB, Mp);
+        else if (microB >= 24) stemPackSmemKernel<15, 2><<<dim3(microB + 1, 2), 256, 0, s>>>(d_in_spatial, d_in_global, d_scratch, bOff, microB, Mp);
+        else if (microB >= 12) stemPackSmemKernel<15, 6><<<dim3(microB + 1, 6), 256, 0, s>>>(d_in_spatial, d_in_global, d_scratch, bOff, microB, Mp);
+        else                   stemPackKernel<true, false, 15><<<Mp, 128, 0, s>>>(d_in_spatial, d_in_global, nullptr, d_scratch, bOff, microB, Mp);
+      } else {
+        if (hasMask) stemPackKernel<false, true,  15><<<Mp, 128, 0, s>>>(d_in_spatial, d_in_global, d_mask_u8, d_scratch, bOff, microB, Mp);
+        else         stemPackKernel<false, false, 15><<<Mp, 128, 0, s>>>(d_in_spatial, d_in_global, nullptr,   d_scratch, bOff, microB, Mp);
+      }
+    } else {
+      if (inputsUseNHWC) {
+        if (hasMask) stemPackKernel<true, true, 19><<<Mp, 128, 0, s>>>(d_in_spatial, d_in_global, d_mask_u8, d_scratch, bOff, microB, Mp);
+        else if (microB >= 48) stemPackSmemKernel<19, 1><<<dim3(microB + 1, 1), 256, 0, s>>>(d_in_spatial, d_in_global, d_scratch, bOff, microB, Mp);
+        else if (microB >= 24) stemPackSmemKernel<19, 2><<<dim3(microB + 1, 2), 256, 0, s>>>(d_in_spatial, d_in_global, d_scratch, bOff, microB, Mp);
+        else if (microB >= 12) stemPackSmemKernel<19, 6><<<dim3(microB + 1, 6), 256, 0, s>>>(d_in_spatial, d_in_global, d_scratch, bOff, microB, Mp);
+        else                   stemPackKernel<true, false, 19><<<Mp, 128, 0, s>>>(d_in_spatial, d_in_global, nullptr, d_scratch, bOff, microB, Mp);
+      } else {
+        if (hasMask) stemPackKernel<false, true,  19><<<Mp, 128, 0, s>>>(d_in_spatial, d_in_global, d_mask_u8, d_scratch, bOff, microB, Mp);
+        else         stemPackKernel<false, false, 19><<<Mp, 128, 0, s>>>(d_in_spatial, d_in_global, nullptr,   d_scratch, bOff, microB, Mp);
+      }
+    }
+    plan_stem_fp16.run(lt, ws, wsSize, d_scratch, d_w_stem, d_h_chunk, s);
+
+    // 2. Trunk Layers
+    if (packedTrunk) packedTrunk->enqueue(s);
+    else enqueueGenericTrunk(s);
 
     // 3. Final TrunkTip BN+Act -> Combined 1x1 Conv (FP16 on SM89, FP32 on SM120) -> Zero-Spill W32 Fused Policy+Value Head (v6.1)
     half*  d_tip = d_scratch;
@@ -7847,8 +7871,10 @@ struct FastCudaFullEngineImpl {
 
     const bool usePass2 = (std::max({p1, g1, v1}) <= 64);
     auto launch_heads = [&](auto boardTag) {
-      constexpr int BL = decltype(boardTag)::value;
+      // Keep BL in the launching lambda so MSVC doesn't capture a local
+      // constexpr as a runtime value in the host-side CUDA stub.
       auto run_fused = [&](auto maskTag, auto passTag) {
+        constexpr int BL = decltype(boardTag)::value;
         constexpr bool MSK = decltype(maskTag)::value;
         constexpr int MP = decltype(passTag)::value;
         const uint8_t* mPtr = MSK ? d_mask_u8 : nullptr;
@@ -8108,6 +8134,26 @@ struct FastCudaFullEngineImpl {
       FC_CHECK_CUDA(cudaStreamSynchronize(stream));
     }
 
+    // Only resolve AUTO after allocating the shared stem/head workspace.
+    // Explicit precision modes and the original tuning overrides retain
+    // the existing layouts. An unsupported layer falls back as a whole.
+    const bool isB36 = boardLen == 15 && C_DIM == 384 && nLayers == 36 && useQKNorm && hasModelClip;
+    const bool isB24 = (boardLen == 15 || boardLen == 19) && C_DIM == 256 && nLayers == 24 &&
+                       !useQKNorm && !hasModelClip;
+    if (reqMode == FastCudaMode::AUTO && (isB36 || isB24) &&
+        !std::getenv("KATAGO_FASTCUDA_HYBRID") && !std::getenv("KATAGO_FASTCUDA_FORCE_I8OUT") &&
+        !std::getenv("KATAGO_FASTCUDA_FORCE_GRP32") && !std::getenv("KATAGO_FASTCUDA_FORCE_GRP64")) {
+      packedTrunk = makePackedTrunk(
+        gpuIdx, ccMajor*10 + ccMinor, boardLen, microB, Mp_alloc, hasMask, multiStream,
+        model, ropeCosSinPerLayer,
+        {d_h_chunk, d_scratch, d_qbuf, d_row_scale, d_grp_scale, d_mask_bits}, stream
+      );
+      if (packedTrunk) {
+        mode = isB36 ? FastCudaMode::B36 : FastCudaMode::B24;
+        attnVariant = packedTrunk->attentionVariant();
+      }
+    }
+
     // v6.4 SM 12.0 Per-Shape Hybrid Autotune inside PERF_INT8_MX8 / PERF_INT8_DN4 / PERF_INT8_NV4:
     // Automatically picks Direct Grp32/Grp64 INT8 over cuBLASLt MXFP8 whenever cuBLASLt hits a
     // 170-SM wave cliff (e.g. b36 M=7200 B=32, b24 M=3600 B=16). Strictly higher accuracy, zero extra VRAM!
@@ -8117,12 +8163,17 @@ struct FastCudaFullEngineImpl {
     if (const char* envHyb = std::getenv("KATAGO_FASTCUDA_HYBRID")) enableHybrid = std::atoi(envHyb);
     int forceI8Out = 0;
     if (const char* envFio = std::getenv("KATAGO_FASTCUDA_FORCE_I8OUT")) forceI8Out = std::atoi(envFio);
-    const bool wantHybOut = isSm120 && (mode == FastCudaMode::PERF_INT8_MX8 || mode == FastCudaMode::PERF_INT8_DN4 || mode == FastCudaMode::PERF_INT8_NV4 || mode == FastCudaMode::PERF_NV4_ALL);
-    const bool wantHybFfn = isSm120 && (mode == FastCudaMode::PERF_INT8_MX8);
+    const bool wantHybOut = !packedTrunk && isSm120 && (mode == FastCudaMode::PERF_INT8_MX8 || mode == FastCudaMode::PERF_INT8_DN4 || mode == FastCudaMode::PERF_INT8_NV4 || mode == FastCudaMode::PERF_NV4_ALL);
+    const bool wantHybFfn = !packedTrunk && isSm120 && (mode == FastCudaMode::PERF_INT8_MX8);
     if (wantHybOut && forceI8Out != 0) {
       sm120UseInt8Out = true;
     }
     if (wantHybOut && enableHybrid != 0) {
+      // Two streams may create their first handles concurrently. Do not let
+      // them publish different precision choices for the same shape. Lt
+      // plans also take g_fcAutotuneMutex, so hold a separate lock here.
+      static std::mutex hybridTuneMutex;
+      const std::lock_guard<std::mutex> hybridGuard(hybridTuneMutex);
       const bool hasClip = hasModelClip;
       auto hKey = std::make_tuple(gpuIdx, M, C_DIM, FFN_DIM, (int)hasClip, (int)multiStream);
       bool foundHyb = false;
@@ -8256,9 +8307,9 @@ struct FastCudaFullEngineImpl {
                               (int)sidecar->ffnChannels == FFN_DIM);
 
     bool needQkvMx8 = false, needQkvNv4 = false, needOutMx8 = false, needUgMx8 = false, needDnMx8 = false, needDnNv4 = false;
-    layers.resize((size_t)nLayers);
+    if (!packedTrunk) layers.resize((size_t)nLayers);
 
-    for (int i = 0; i < nLayers; i++) {
+    for (int i = 0; !packedTrunk && i < nLayers; i++) {
       const HostLayerDesc& src = model.layers[(size_t)i];
       DeviceLayerWeights& dst = layers[(size_t)i];
       dst.norm1_gamma  = allocAndUploadHalf(src.norm1Gamma, ownedDevicePtrs);
@@ -8415,9 +8466,11 @@ struct FastCudaFullEngineImpl {
     FC_CHECK_CUDA(cudaMemsetAsync(d_scratch, 0x30, (size_t)M * 2048 * sizeof(half), stream));
     FC_CHECK_CUDA(cudaMemsetAsync(d_qbuf,    0x15, (size_t)M * (size_t)std::max(C_DIM * 2, FFN_DIM), stream));
     FC_CHECK_CUDA(cudaStreamSynchronize(stream));
-    autotuneAttn();
-    autotuneInt8Kernels();
-    for (int i = 0; i < nLayers; i++) {
+    if (!packedTrunk) {
+      autotuneAttn();
+      autotuneInt8Kernels();
+    }
+    for (int i = 0; !packedTrunk && i < nLayers; i++) {
       if (layers[(size_t)i].ug_q == ProjQuant::NVFP4) {
         const bool outNv4 = (layers[(size_t)i].down_q == ProjQuant::NVFP4);
         if (C_DIM == 256) prepareDualFfnNvfp4V2Attrs<256,  768>(hasModelClip, outNv4);
@@ -8480,6 +8533,7 @@ struct FastCudaFullEngineImpl {
     h2dChunkEvents.clear(); chunkComputeDoneEvents.clear(); chunkD2hDoneEvents.clear();
     if (graphExec) { (void)cudaGraphExecDestroy(graphExec); graphExec = nullptr; }
     if (graph)     { (void)cudaGraphDestroy(graph);         graph = nullptr; }
+    packedTrunk.reset();
     plan_stem_fp16.destroy();
     plan_head_fp32.destroy();
     plan_qkv_mx8.destroy();
@@ -8660,6 +8714,7 @@ int FastCudaFullEngine::getMicroBatchSize() const { return impl->microB; }
 size_t FastCudaFullEngine::getOutputBlobBytes() const { return impl->outBlobBytes; }
 int FastCudaFullEngine::getAttnVariant() const { return impl->attnVariant; }
 const char* FastCudaFullEngine::getAttnVariantName() const {
+  if (impl->packedTrunk) return impl->packedTrunk->attentionName();
   static const char* kNames15[14] = {
     "QS1_W5", "QS1_W8", "QS1_W15", "QS2_W8", "QS2_W4",
     "QS1_W5_B128", "QS1_W8_B128", "QS2_W8_B128",
