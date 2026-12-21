@@ -810,20 +810,25 @@ __global__ void __launch_bounds__(WM_W* WN_W * 32, MB)
     projectionKernel(const int8_t* A, const float* sA, const int8_t* __restrict__ W, const float* __restrict__ sW,
                      half* __restrict__ D, int M, const half* gamma = nullptr, float eps = 0, int8_t* newQ = nullptr,
                      float* newS = nullptr) {
-  // The optional B24 OUT epilogue stages the entire residual row before
+  // The optional OUT epilogue stages the entire residual row before
   // normalizing it. Shift adjacent rows by one or four 16-byte chunks
   // to stagger the stores. Input and output may alias. Each CTA owns
   // whole rows and waits for its final async loads before reusing memory.
-  constexpr int pitch = 256 + (WN_W == 8 ? 8 : 32);
+  constexpr int pitch = N_DIM + (WN_W == 8 ? 8 : 32);
   constexpr int NTH = WM_W * WN_W * 32;
   constexpr int WM = BM / WM_W;
   constexpr int WN = BN / WN_W;
   constexpr int MR = WM / 16;
   constexpr int NT = WN / 8;
-  __shared__ __align__(16) struct {
+  struct __align__(16) Storage {
     int8_t a[STAGES][BM * 64];
     int8_t w[STAGES][BN * 64];
-  } smem;
+  };
+  // Only the full-width INT8 B36 tile exceeds the static 48 KiB limit.
+  constexpr bool large = FUSE && N_DIM == 384;
+  extern __shared__ __align__(16) unsigned char full384[];
+  __shared__ __align__(16) unsigned char regular[large ? 16 : sizeof(Storage)];
+  Storage& smem = *reinterpret_cast<Storage*>(large ? full384 : regular);
 
   const int tid = threadIdx.x;
   const int warp = tid >> 5;
@@ -860,7 +865,7 @@ __global__ void __launch_bounds__(WM_W* WN_W * 32, MB)
   constexpr int W_VEC = (BN * 64) / 16;
   static_assert(WM == 32 && (WN == 32 || WN == 64));
   static_assert(FUSE || ((BM == 96 || BM == 128) && BN == 128 && WN == 64));
-  static_assert(!FUSE || (sizeof(smem) >= pitch * BM * sizeof(half) && ADD_RES && BN == 256 && N_DIM == 256));
+  static_assert(!FUSE || (sizeof(smem) >= pitch * BM * sizeof(half) && ADD_RES && BN == N_DIM && !FP8));
   static_assert(N_DIM % BN == 0 && K_DIM % 64 == 0 && (STAGES == 2 || STAGES == 3));
   auto load_stage = [&](int stage, int kStage) {
     const int kOff = kStage * 64;
@@ -1141,7 +1146,7 @@ __global__ void __launch_bounds__(WM_W* WN_W * 32, MB)
     const half* tile = reinterpret_cast<half*>(&smem);
 #pragma unroll 1
     for (int r = warp; r < BM; r += NTH / 32) {
-      rmsnormInt8Row<256>(tile + r * pitch, gamma, newQ, newS, mBase + r, M, eps);
+      rmsnormInt8Row<N_DIM>(tile + r * pitch, gamma, newQ, newS, mBase + r, M, eps);
     }
   }
 }
@@ -2164,6 +2169,8 @@ struct Trunk final : PackedTrunk {
 #undef PACK_FULL
   }
 
+  static constexpr int full384Bytes = 3 * (64 + 384) * 64;
+
   void launchOut(int v, const Layer& d, cudaStream_t s) const {
     if constexpr (C == 256) {
       if (v >= 5) {
@@ -2175,6 +2182,11 @@ struct Trunk final : PackedTrunk {
       if (d.fp8Inner) {
         projection<C, C, true, true>(v, q, d.out, x, s);
         rmsFp8Kernel<C><<<Mp / 8, 256, 0, s>>>(x, q, M, Mp, d.eps2);
+        return;
+      }
+      if (v == 5) {
+        projectionKernel<384, 384, true, 64, 384, 2, 6, 1, 3, true, false, true>
+            <<<(M + 63) / 64, 384, full384Bytes, s>>>(q, nullptr, d.out.data, d.out.scales, x, M, d.n2, d.eps2, q, sa);
         return;
       }
     }
@@ -2229,6 +2241,19 @@ struct Trunk final : PackedTrunk {
         }
       }
     }
+    int outChoices = C == 256 ? 8 : 5;
+    if constexpr (C == 384) {
+      if (!fp8) {
+        int available = 0;
+        FC_CHECK_CUDA(cudaDeviceGetAttribute(&available, cudaDevAttrMaxSharedMemoryPerBlockOptin, gpu));
+        if (available >= full384Bytes + 16) {
+          FC_CHECK_CUDA(cudaFuncSetAttribute(
+              projectionKernel<384, 384, true, 64, 384, 2, 6, 1, 3, true, false, true>,
+              cudaFuncAttributeMaxDynamicSharedMemorySize, full384Bytes));
+          outChoices++;
+        }
+      }
+    }
     const auto key = std::make_tuple(gpu, B, masked, fp8, multiStream);
     if (auto it = cache.find(key); it != cache.end()) {
       best = it->second;
@@ -2277,7 +2302,7 @@ struct Trunk final : PackedTrunk {
     best.qkv = choose("qkv", 5,
                       [&](int v, const Layer& d) { projection<C, 3 * C, false, false>(v, q, d.qkv, scratch, stream); });
     best.attention = choose("attn", NA, [&](int v, const Layer& d) { launchAttention(v, d, stream); });
-    best.out = choose("out", C == 256 ? 8 : 5, [&](int v, const Layer& d) { launchOut(v, d, stream); });
+    best.out = choose("out", outChoices, [&](int v, const Layer& d) { launchOut(v, d, stream); });
     best.ug = choose("ug", !fp8 && C == 256 ? 1 : 4, [&](int v, const Layer& d) { launchUg(v, d, stream); });
     best.down = choose("dn", 5, [&](int v, const Layer& d) { launchDown(v, d, stream); });
     cache.emplace(key, best);
