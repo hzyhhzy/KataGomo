@@ -1,5 +1,7 @@
 # Latest release https://github.com/hzyhhzy/KataGomo/releases/tag/ConnectSix_20250505
 
+[FastCUDA · 六子棋 B24 三卡实测与配置](docs/fastcuda-20261221/README.md) · 2026-12-21
+
 # Training
 Training scripts used are uploaded here:   
 https://github.com/hzyhhzy/KataGomo/tree/ConnectSix2024/scripts   
