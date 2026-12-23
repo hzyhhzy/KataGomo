@@ -146,7 +146,8 @@ class NNEvaluator {
     const std::string& randSeed,
     bool doRandomize,
     int defaultSymmetry,
-    int backendNumThr
+    int backendNumThr,
+    int fastcudaTuneMode = 2
   );
   ~NNEvaluator();
 

@@ -2,6 +2,7 @@
 
 #include "../neuralnet/nninterface.h"
 #include "../neuralnet/fastcuda_engine.h"
+#include "fastcuda_tuning.inc"
 #include "../neuralnet/desc.h"
 #include "../neuralnet/modelversion.h"
 #include "../neuralnet/nneval.h"
@@ -18,7 +19,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -251,11 +254,17 @@ struct LoadedModel {
   LoadedModel& operator=(const LoadedModel&) = delete;
 };
 
+void NeuralNet::setFastCudaTuning(LoadedModel* model, int mode, const std::string& home) {
+  model->hostData.tuning = fc::tuneSettings(static_cast<fc::TuneMode>(mode),home);
+}
+
 struct ComputeContext {
   int nnXLen;
   int nnYLen;
   fc::FastCudaMode mode;
   fc::QuantSidecarData sidecar;
+  mutable std::mutex startupMutex;
+  mutable std::map<std::string,std::once_flag> startupGroups;
 
   ComputeContext(int xLen, int yLen, Logger* logger, const LoadedModel* loadedModel)
     : nnXLen(xLen), nnYLen(yLen), mode(fc::FastCudaMode::AUTO) {
@@ -352,19 +361,41 @@ struct ComputeHandle {
     vector<vector<float>> ropePerLayer;
     buildRopeCosSinForBoard(model->modelDesc, nnXLen, nnYLen, ropePerLayer);
 
-    engine = make_unique<fc::FastCudaFullEngine>();
-    engine->init(
-      gpuIdx,
-      nnXLen,
-      maxBatchSize,
-      inputsUseNHWC,
-      hasMask,
-      ctx->mode,
-      model->hostData,
-      ropePerLayer,
-      ctx->sidecar.loaded ? &ctx->sidecar : nullptr,
-      concurrentStreams > 0 ? concurrentStreams : 1
-    );
+    auto initialize = [&] {
+      engine = make_unique<fc::FastCudaFullEngine>();
+      engine->init(
+        gpuIdx,
+        nnXLen,
+        maxBatchSize,
+        inputsUseNHWC,
+        hasMask,
+        ctx->mode,
+        model->hostData,
+        ropePerLayer,
+        ctx->sidecar.loaded ? &ctx->sidecar : nullptr,
+        concurrentStreams > 0 ? concurrentStreams : 1
+      );
+    };
+    if(model->hostData.tuning.enabled()) {
+      // Keep the entire first sweep (packed trunk and Lt projections) on
+      // one worker. Other GPU types and shapes can start independently.
+      const fc::TimingCache group(model->hostData.tuning, gpuIdx, "startup", {
+        nnXLen, maxBatchSize, model->hostData.trunkChannels, model->hostData.numLayers,
+        (int)ctx->mode, hasMask, inputsUseNHWC, concurrentStreams > 1
+      });
+      std::once_flag* ready;
+      {
+        std::lock_guard<std::mutex> lock(ctx->startupMutex);
+        ready = &ctx->startupGroups[group.identity.empty() ? group.deviceKey : group.identity];
+      }
+      std::call_once(*ready, [&] {
+        if(const char* verbose = std::getenv("KATAGO_FASTCUDA_VERBOSE"))
+          if(verbose[0] == '1') std::fprintf(stderr, "[FC_STARTUP] leader gpu=%d\n", gpuIdx);
+        initialize();
+      });
+    }
+    if(!engine)
+      initialize();
 
     if(logger != nullptr) {
       cudaDeviceProp prop{};
@@ -372,6 +403,7 @@ struct ComputeHandle {
       logger->write(
         "FastCUDA SM" + Global::intToString(prop.major) + Global::intToString(prop.minor) +
         " engine initialized: gpu=" + Global::intToString(gpuIdx) +
+        " tuneMode=" + Global::intToString((int)model->hostData.tuning.mode) +
         " board=" + Global::intToString(nnXLen) + "x" + Global::intToString(nnYLen) +
         " B=" + Global::intToString(maxBatchSize) +
         " C=" + Global::intToString(model->hostData.trunkChannels) +

@@ -2228,12 +2228,17 @@ struct Trunk final : PackedTrunk {
     FC_CHECK_CUDA(cudaPeekAtLastError());
   }
 
-  void tune(int gpu, bool multiStream, cudaStream_t stream) {
+  void selectKernels(int gpu, int sm, bool multiStream, const TuneSettings& tuning, cudaStream_t stream) {
     // All choices here use the same layout, quantization recipe and
     // accumulator precision. Share the first completed sweep across handles.
-    static std::mutex mutex;
-    static std::map<std::tuple<int, int, bool, bool, bool>, Choices> cache;
-    std::lock_guard<std::mutex> guard(mutex);
+    struct PackedPlans {
+      std::mutex mutex;
+      std::map<std::tuple<int, int, bool, bool, bool, TuneMode>, Choices> cache;
+    };
+    TimingCache disk(tuning, gpu, "packed", {SIDE, C, B, masked, fp8, multiStream});
+    auto& plans = disk.group<PackedPlans>();
+    std::lock_guard<std::mutex> guard(plans.mutex);
+    auto& cache = plans.cache;
     if constexpr (SIDE == 19) {
       if (masked) {
         for (int v = 0; v < NA; v++) {
@@ -2254,9 +2259,43 @@ struct Trunk final : PackedTrunk {
         }
       }
     }
-    const auto key = std::make_tuple(gpu, B, masked, fp8, multiStream);
+    // Attribute setup above is required even for fixed choices. Do not
+    // populate the timed cache with presets or change the quantization.
+    if (!tuning.enabled()) {
+      // qkv, attention, output, up/gate, down. The recipe and weight
+      // layout still come from init(). Only the launch variants vary here.
+      // SM86 B36 follows the ten-card 3080 run at B=32, two streams.
+      // SM120 uses provisional FP8 tiles until verified on Blackwell.
+      static constexpr Choices b36[] = {
+        {2, 0, 3, 0, 4}, // SM86
+        {2, 0, 2, 1, 4}, // SM89
+        {0, 0, 4, 1, 0}, // SM120
+      };
+      static constexpr Choices b24[] = {
+        {0, 0, 6, 0, 0}, // SM86
+        {0, 0, 6, 2, 0}, // SM89
+        {2, 0, 6, 2, 0}, // SM120
+      };
+      const int family = sm == 86 ? 0 : sm == 89 ? 1 : 2;
+      static constexpr Choices connectSix[] = {
+        {0, 2, 6, 0, 0}, // SM86
+        {0, 2, 6, 2, 1}, // SM89
+        {2, 2, 6, 2, 0}, // SM120
+      };
+      best = C == 384 ? b36[family] : SIDE == 19 ? connectSix[family] : b24[family];
+      return;
+    }
+    const auto key = std::make_tuple(gpu, B, masked, fp8, multiStream, tuning.mode);
     if (auto it = cache.find(key); it != cache.end()) {
       best = it->second;
+      return;
+    }
+
+    const int ugChoices = !fp8 && C == 256 ? 1 : 4;
+    const auto saved = disk.read("trunk", {5, NA, outChoices, ugChoices, 5});
+    if (!saved.empty()) {
+      best = {saved[0], saved[1], saved[2], saved[3], saved[4]};
+      cache.emplace(key, best);
       return;
     }
 
@@ -2303,8 +2342,9 @@ struct Trunk final : PackedTrunk {
                       [&](int v, const Layer& d) { projection<C, 3 * C, false, false>(v, q, d.qkv, scratch, stream); });
     best.attention = choose("attn", NA, [&](int v, const Layer& d) { launchAttention(v, d, stream); });
     best.out = choose("out", outChoices, [&](int v, const Layer& d) { launchOut(v, d, stream); });
-    best.ug = choose("ug", !fp8 && C == 256 ? 1 : 4, [&](int v, const Layer& d) { launchUg(v, d, stream); });
+    best.ug = choose("ug", ugChoices, [&](int v, const Layer& d) { launchUg(v, d, stream); });
     best.down = choose("dn", 5, [&](int v, const Layer& d) { launchDown(v, d, stream); });
+    disk.save("trunk", {best.qkv, best.attention, best.out, best.ug, best.down});
     cache.emplace(key, best);
   }
 };
@@ -2331,7 +2371,7 @@ std::shared_ptr<PackedTrunk> create(int gpu, int sm, int batch, int paddedRows, 
   auto trunk = std::make_shared<Trunk<C, SIDE>>();
   const bool fp8 = sm != 86;
   trunk->init(gpu, model, rope, buffers, batch, paddedRows, masked, fp8, s);
-  trunk->tune(gpu, multiStream, s);
+  trunk->selectKernels(gpu, sm, multiStream, model.tuning, s);
   return trunk;
 }
 

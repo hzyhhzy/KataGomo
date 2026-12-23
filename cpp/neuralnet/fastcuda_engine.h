@@ -1,6 +1,7 @@
 #ifndef NEURALNET_FASTCUDA_ENGINE_H_
 #define NEURALNET_FASTCUDA_ENGINE_H_
 
+#include "fastcuda_tuning.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -73,6 +74,7 @@ struct HostLayerDesc {
 };
 
 struct HostModelData {
+  TuneSettings tuning;
   std::string modelSha256;  // Empty disables sharing between handles.
   int numInputChannels = 22;
   int numGlobalChannels = 39;
