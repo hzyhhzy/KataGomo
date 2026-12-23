@@ -125,7 +125,8 @@ NNEvaluator::NNEvaluator(
   const string& rSeed,
   bool doRandomize,
   int defaultSymmetry,
-  int backendNumThr
+  int backendNumThr,
+  int fastcudaTuneMode
 )
   :modelName(mName),
    modelFileName(mFileName),
@@ -205,6 +206,11 @@ NNEvaluator::NNEvaluator(
     std::sort(gpuIdxs.begin(), gpuIdxs.end());
     std::unique(gpuIdxs.begin(), gpuIdxs.end());
     loadedModel = NeuralNet::loadModelFile(modelFileName,expectedSha256);
+#ifdef USE_FASTCUDA_BACKEND
+    NeuralNet::setFastCudaTuning(loadedModel,fastcudaTuneMode,homeDataDirOverride);
+#else
+    (void)fastcudaTuneMode;
+#endif
     modelVersion = NeuralNet::getModelVersion(loadedModel);
     inputsVersion = NNModelVersion::getInputsVersion(modelVersion);
     const ModelDesc& desc = NeuralNet::getModelDesc(loadedModel);

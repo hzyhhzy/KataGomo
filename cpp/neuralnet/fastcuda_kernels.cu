@@ -5965,24 +5965,27 @@ fusedPolicyValueHeadKernel(
 // cuBLASLt Plans
 // ============================================================================
 
-// Process-wide autotune mutex & caches: guarantees 100% bit-exact determinism
-// across multi-stream concurrent handles (S>=2) and instant startup for lane 1..S-1.
-std::mutex g_fcAutotuneMutex;
-std::map<std::tuple<int, int, int, int, int, int>, cublasLtMatmulAlgo_t> g_blkAlgoCache;
-std::map<std::tuple<int, int, int, int, int, int, int>, cublasLtMatmulAlgo_t> g_denseAlgoCache;
-std::map<std::tuple<int, int, int, int, int, int, int, int, int>, int> g_attnVariantCache;
-std::map<std::tuple<int, int, int, int, int, int>, int> g_i8GemmVariantCache;
-std::map<std::tuple<int, int, int, int, int>, int> g_i8DualVariantCache;
-std::map<std::tuple<int, int, int, int>, int> g_i8OutGrpVariantCache;
-std::map<std::tuple<int, int, int, int, int>, int> g_i8DualGrpVariantCache;
-std::map<std::tuple<int, int, int, int, int>, int> g_i8DnGrpVariantCache;
-std::map<std::tuple<int, int, int, int, int>, int> g_i8DnGrp128VariantCache;
-std::map<std::tuple<int, int, int, int, int, int>, int> g_i8DualBlkVariantCache;
-std::map<std::tuple<int, int, int, int, int, int>, std::pair<bool, bool>> g_sm120HybridCache;
-std::map<std::tuple<int, int, int, int, int, int, int>, bool> g_useAttnGrp32Cache;
-std::map<std::tuple<int, int, int, int, int, int>, int> g_ffnInt8ModeCache;
-std::map<std::tuple<int, int, int, int>, std::pair<bool, int>> g_fusedOutRmsCache;
-std::map<std::tuple<int, int, int, int>, std::pair<bool, int>> g_fusedDnRmsCache;
+// Only the board kernels of identical GPU types share a scheduling lock.
+// Lt descriptors and all per-ordinal plan objects stay on the owning GPU.
+struct BoardPlans {
+  std::mutex ltMutex;
+  std::mutex legacyMutex;
+  std::mutex hybridMutex;
+  std::map<std::tuple<int, int, int, int, int, int, int>, cublasLtMatmulAlgo_t> blkAlgoCache;
+  std::map<std::tuple<int, int, int, int, int, int, int, int>, cublasLtMatmulAlgo_t> denseAlgoCache;
+  std::map<std::tuple<int, int, int, int, int, int, int, int, int>, int> attnVariantCache;
+  std::map<std::tuple<int, int, int, int, int, int>, int> i8GemmVariantCache;
+  std::map<std::tuple<int, int, int, int, int>, int> i8DualVariantCache;
+  std::map<std::tuple<int, int, int, int>, int> i8OutGrpVariantCache;
+  std::map<std::tuple<int, int, int, int, int>, int> i8DualGrpVariantCache;
+  std::map<std::tuple<int, int, int, int, int>, int> i8DnGrpVariantCache;
+  std::map<std::tuple<int, int, int, int, int>, int> i8DnGrp128VariantCache;
+  std::map<std::tuple<int, int, int, int, int, int>, int> i8DualBlkVariantCache;
+  std::map<std::tuple<int, int, int, int, int, int, int>, bool> useAttnGrp32Cache;
+  std::map<std::tuple<int, int, int, int, int, int>, int> ffnInt8ModeCache;
+  std::map<std::tuple<int, int, int, int>, std::pair<bool, int>> fusedOutRmsCache;
+  std::map<std::tuple<int, int, int, int>, std::pair<bool, int>> fusedDnRmsCache;
+};
 
 struct BlkGemmPlan {
   cublasLtMatmulDesc_t desc = nullptr;
@@ -5994,7 +5997,9 @@ struct BlkGemmPlan {
 
   void init(int gpuIdx, cublasLtHandle_t lt, void* ws, size_t wsSize,
             int Mp, int N, int K, bool nv4, float betaVal,
-            void* dummyA, void* dummyB, void* dummySA, void* dummySB, void* dummyC) {
+            void* dummyA, void* dummyB, void* dummySA, void* dummySB, void* dummyC, TuneMode policy, const TimingCache& disk) {
+    const std::string tag = "block-" + std::to_string(Mp) + "-" + std::to_string(N) + "-" +
+      std::to_string(K) + "-" + std::to_string(nv4) + "-" + std::to_string(betaVal > 0.5f);
     isNvfp4 = nv4;
     beta = betaVal;
     FC_CHECK_LT(cublasLtMatmulDescCreate(&desc, CUBLAS_COMPUTE_32F, CUDA_R_32F));
@@ -6012,10 +6017,11 @@ struct BlkGemmPlan {
     FC_CHECK_LT(cublasLtMatrixLayoutCreate(&layB, et, K, Mp, K));
     FC_CHECK_LT(cublasLtMatrixLayoutCreate(&layC, CUDA_R_16F, N, Mp, N));
 
-    std::lock_guard<std::mutex> lock(g_fcAutotuneMutex);
-    auto cacheKey = std::make_tuple(gpuIdx, Mp, N, K, (int)nv4, (int)(betaVal > 0.5f));
-    auto it = g_blkAlgoCache.find(cacheKey);
-    if (it != g_blkAlgoCache.end()) {
+    auto& plans = disk.group<BoardPlans>();
+    std::lock_guard<std::mutex> lock(plans.ltMutex);
+    auto cacheKey = std::make_tuple(gpuIdx, Mp, N, K, (int)nv4, (int)(betaVal > 0.5f), (int)policy);
+    auto it = plans.blkAlgoCache.find(cacheKey);
+    if (it != plans.blkAlgoCache.end()) {
       algo = it->second;
       initialized = true;
       return;
@@ -6038,7 +6044,10 @@ struct BlkGemmPlan {
     FC_CHECK_CUDA(cudaEventCreate(&e0));
     FC_CHECK_CUDA(cudaEventCreate(&e1));
 
-    for (int i = 0; i < nRes; i++) {
+    const auto saved = disk.read(tag, {nRes});
+    bool hit = false;
+    for (int pass = saved.empty() ? 0 : -1; pass < nRes; pass++) {
+      const int i = pass < 0 ? saved[0] : pass;
       if (res[i].state != CUBLAS_STATUS_SUCCESS) continue;
       int32_t splitK = 1;
       size_t attrSz = 0;
@@ -6047,6 +6056,7 @@ struct BlkGemmPlan {
       if (cublasLtMatmul(lt, desc, &alpha, dummyB, layA, dummyA, layB, &beta, dummyC, layC, dummyC, layC, &res[i].algo, ws, wsSize, st) != CUBLAS_STATUS_SUCCESS)
         continue;
       FC_CHECK_CUDA(cudaStreamSynchronize(st));
+      if (pass < 0 || policy == TuneMode::Preset) { bestIdx = i; hit = pass < 0; break; }
       cudaGraph_t g = nullptr;
       cudaGraphExec_t inst = nullptr;
       FC_CHECK_CUDA(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal));
@@ -6076,7 +6086,8 @@ struct BlkGemmPlan {
       throw std::runtime_error("FastCUDA BlkGemmPlan: no valid cuBLASLt heuristic found");
     }
     algo = res[bestIdx].algo;
-    g_blkAlgoCache[cacheKey] = algo;
+    if (!hit) disk.save(tag, {bestIdx});
+    plans.blkAlgoCache[cacheKey] = algo;
     initialized = true;
   }
 
@@ -6108,7 +6119,9 @@ struct DenseGemmPlan {
   void init(int gpuIdx, cublasLtHandle_t lt, void* ws, size_t wsSize,
             int M, int N, int K, cudaDataType_t dtypeAB, cudaDataType_t dtypeC,
             void* dummyA, void* dummyB, void* dummyC,
-            cublasComputeType_t computeType = CUBLAS_COMPUTE_32F) {
+            cublasComputeType_t computeType, TuneMode policy, const TimingCache& disk) {
+    const std::string tag = "dense-" + std::to_string(M) + "-" + std::to_string(N) + "-" +
+      std::to_string(K) + "-" + std::to_string((int)computeType);
     scaleFp16 = (computeType == CUBLAS_COMPUTE_16F);
     FC_CHECK_LT(cublasLtMatmulDescCreate(&desc, computeType, scaleFp16 ? CUDA_R_16F : CUDA_R_32F));
     cublasOperation_t opT = CUBLAS_OP_T, opN = CUBLAS_OP_N;
@@ -6119,10 +6132,11 @@ struct DenseGemmPlan {
     FC_CHECK_LT(cublasLtMatrixLayoutCreate(&layB, dtypeAB, K, M, K));
     FC_CHECK_LT(cublasLtMatrixLayoutCreate(&layC, dtypeC,  N, M, N));
 
-    std::lock_guard<std::mutex> lock(g_fcAutotuneMutex);
-    auto cacheKey = std::make_tuple(gpuIdx, M, N, K, (int)dtypeAB, (int)dtypeC, (int)computeType);
-    auto it = g_denseAlgoCache.find(cacheKey);
-    if (it != g_denseAlgoCache.end()) {
+    auto& plans = disk.group<BoardPlans>();
+    std::lock_guard<std::mutex> lock(plans.ltMutex);
+    auto cacheKey = std::make_tuple(gpuIdx, M, N, K, (int)dtypeAB, (int)dtypeC, (int)computeType, (int)policy);
+    auto it = plans.denseAlgoCache.find(cacheKey);
+    if (it != plans.denseAlgoCache.end()) {
       algo = it->second;
       initialized = true;
       return;
@@ -6145,10 +6159,13 @@ struct DenseGemmPlan {
     FC_CHECK_CUDA(cudaEventCreate(&e0));
     FC_CHECK_CUDA(cudaEventCreate(&e1));
 
+    bool hit = false;
     auto tryCandidates = [&]() {
       int nRes = 0;
       FC_CHECK_LT(cublasLtMatmulAlgoGetHeuristic(lt, desc, layA, layB, layC, layC, pref, kMax, res, &nRes));
-      for (int i = 0; i < nRes; i++) {
+      const auto saved = disk.read(tag, {nRes});
+      for (int pass = saved.empty() ? 0 : -1; pass < nRes; pass++) {
+        const int i = pass < 0 ? saved[0] : pass;
         if (res[i].state != CUBLAS_STATUS_SUCCESS || res[i].workspaceSize > wsSize) continue;
         int32_t splitK = 1;
         size_t attrSz = 0;
@@ -6157,6 +6174,7 @@ struct DenseGemmPlan {
         if (cublasLtMatmul(lt, desc, aPtr, dummyB, layA, dummyA, layB, bPtr, dummyC, layC, dummyC, layC, &res[i].algo, ws, wsSize, st) != CUBLAS_STATUS_SUCCESS)
           continue;
         FC_CHECK_CUDA(cudaStreamSynchronize(st));
+        if (pass < 0 || policy == TuneMode::Preset) { bestIdx = i; hit = pass < 0; break; }
         FC_CHECK_CUDA(cudaEventRecord(e0, st));
         for (int r = 0; r < 10; r++)
           FC_CHECK_LT(cublasLtMatmul(lt, desc, aPtr, dummyB, layA, dummyA, layB, bPtr, dummyC, layC, dummyC, layC, &res[i].algo, ws, wsSize, st));
@@ -6190,7 +6208,8 @@ struct DenseGemmPlan {
         std::to_string(M) + " N=" + std::to_string(N) + " K=" + std::to_string(K) + ")");
     }
     algo = res[bestIdx].algo;
-    g_denseAlgoCache[cacheKey] = algo;
+    if (!hit) disk.save(tag, {bestIdx});
+    plans.denseAlgoCache[cacheKey] = algo;
     initialized = true;
   }
 
@@ -6491,6 +6510,7 @@ struct FastCudaFullEngineImpl {
   std::shared_ptr<PackedTrunk> packedTrunk;
 
   int gpuIdx = 0;
+  BoardPlans* plans = nullptr;
   int boardLen = 15;
   int S = 225;
   int maskWords = 8;
@@ -6844,8 +6864,8 @@ struct FastCudaFullEngineImpl {
   int autotuneInt8GemmOne(LaunchFn&& launchForLayer, cudaEvent_t e0, cudaEvent_t e1) {
     prepareInt8GemmAttrs<K_DIM, N_DIM, ADD_RES>();
     auto key = std::make_tuple(gpuIdx, M, N_DIM, K_DIM, (int)ADD_RES, (int)multiStream);
-    auto it = g_i8GemmVariantCache.find(key);
-    if (it != g_i8GemmVariantCache.end()) return it->second;
+    auto it = plans->i8GemmVariantCache.find(key);
+    if (it != plans->i8GemmVariantCache.end()) return it->second;
     constexpr bool div96  = (N_DIM % 96)  == 0;
     constexpr bool div128 = (N_DIM % 128) == 0;
     float bestMs = 1e9f, secondMs = 1e9f;
@@ -6869,7 +6889,7 @@ struct FastCudaFullEngineImpl {
       float tA2 = timeKernelGraphLayers(runA, e0, e1);
       if ((tB1 + tB2) < (tA1 + tA2)) bestV = secondV;
     }
-    g_i8GemmVariantCache[key] = bestV;
+    plans->i8GemmVariantCache[key] = bestV;
     return bestV;
   }
 
@@ -7122,6 +7142,30 @@ struct FastCudaFullEngineImpl {
     }
   }
 
+  // Opt-in shared memory is per device and must be configured even on a cache hit.
+  template<int C, int F>
+  void prepareLegacyAttrs(bool clip) {
+    prepareInt8GemmAttrs<C,3*C,false>();
+    prepareInt8GemmAttrs<C,C,true>();
+    prepareInt8GemmAttrs<F,C,true>();
+    if (useAttnOutGrp32) prepareOutGrp32Attrs<C>();
+    if (useFusedOutRms) prepareGrpResRmsAttrs<C,C,true>();
+    if (useFusedDnRms) prepareGrpResRmsAttrs<F,C,false>();
+    if (ffnInt8Mode == 1) {
+      prepareDualFfnGrp64Attrs<C,F>(clip);
+      prepareDnGrp64Attrs<F,C>();
+    } else if (ffnInt8Mode == 2) {
+      prepareDualFfnGrp128Attrs<C,F>(clip);
+      prepareDnGrp128Attrs<F,C>();
+    } else prepareDualFfnFp16Attrs<C,F>(clip);
+    for (const auto& l : layers) {
+      if (l.ug_q == ProjQuant::INT8 && l.down_q != ProjQuant::INT8) {
+        prepareDualFfnInt8BlkAttrs<C,F>(clip, l.down_q == ProjQuant::NVFP4);
+        break;
+      }
+    }
+  }
+
   void autotuneInt8Kernels() {
     bool hasI8Qkv = false, hasI8Out = false, hasI8Dual = false, hasI8DualBlk = false, hasI8Dn = false;
     bool hasOutToI8Ug = false, hasDnToI8Qkv = false;
@@ -7141,7 +7185,6 @@ struct FastCudaFullEngineImpl {
     useFusedDnRms = false;
     if (!hasI8Qkv && !hasI8Out && !hasI8Dual && !hasI8DualBlk && !hasI8Dn) return;
 
-    std::lock_guard<std::mutex> lock(g_fcAutotuneMutex);
     cudaEvent_t e0 = nullptr, e1 = nullptr;
     FC_CHECK_CUDA(cudaEventCreate(&e0));
     FC_CHECK_CUDA(cudaEventCreate(&e1));
@@ -7180,8 +7223,8 @@ struct FastCudaFullEngineImpl {
       if (C_DIM == 256) prepareOutGrp32Attrs<256>();
       else              prepareOutGrp32Attrs<384>();
       auto ogKey = std::make_tuple(gpuIdx, M, C_DIM, (int)multiStream);
-      auto itOg = g_i8OutGrpVariantCache.find(ogKey);
-      if (itOg != g_i8OutGrpVariantCache.end()) {
+      auto itOg = plans->i8OutGrpVariantCache.find(ogKey);
+      if (itOg != plans->i8OutGrpVariantCache.end()) {
         i8OutGrpVar = itOg->second;
       } else {
         float bestMs = 1e9f; int bestV = 0;
@@ -7195,7 +7238,7 @@ struct FastCudaFullEngineImpl {
           if (ms < bestMs) { bestMs = ms; bestV = v; }
         }
         i8OutGrpVar = bestV;
-        g_i8OutGrpVariantCache[ogKey] = bestV;
+        plans->i8OutGrpVariantCache[ogKey] = bestV;
       }
 
       // v6.5: Autotune Fused OutGrp32+Res+RMSNorm FIRST so Joint Chain Playoff credits saved RMSNorm!
@@ -7205,8 +7248,8 @@ struct FastCudaFullEngineImpl {
         if (C_DIM == 256) prepareGrpResRmsAttrs<256, 256, true>();
         else              prepareGrpResRmsAttrs<384, 384, true>();
         auto orKey = std::make_tuple(gpuIdx, M, C_DIM, (int)multiStream);
-        auto itOr = g_fusedOutRmsCache.find(orKey);
-        if (itOr != g_fusedOutRmsCache.end()) {
+        auto itOr = plans->fusedOutRmsCache.find(orKey);
+        if (itOr != plans->fusedOutRmsCache.end()) {
           useFusedOutRms = itOr->second.first;
           i8OutRmsVar    = itOr->second.second;
         } else {
@@ -7239,20 +7282,20 @@ struct FastCudaFullEngineImpl {
           float tA2 = timeKernelGraphLayers(runSep, e0, e1);
           useFusedOutRms = ((tB1 + tB2) < (tA1 + tA2) * 0.99f);
           i8OutRmsVar = bestFusV;
-          g_fusedOutRmsCache[orKey] = {useFusedOutRms, i8OutRmsVar};
+          plans->fusedOutRmsCache[orKey] = {useFusedOutRms, i8OutRmsVar};
         }
       }
 
       int forceG32 = -1;
       if (const char* envG32 = std::getenv("KATAGO_FASTCUDA_FORCE_GRP32")) forceG32 = std::atoi(envG32);
       auto c32Key = std::make_tuple(gpuIdx, boardLen, microB, H_DIM, (int)useQKNorm, (int)hasMask, (int)multiStream);
-      auto itC32 = g_useAttnGrp32Cache.find(c32Key);
+      auto itC32 = plans->useAttnGrp32Cache.find(c32Key);
       if (forceG32 == 0 || forceG32 == 1) {
         useAttnOutGrp32 = (forceG32 == 1);
       } else if (isSm120Dev && sm120UseInt8Out) {
         // v6.7: When SM 12.0 Hybrid explicitly chose INT8 OUT because OutGrp32 beat cuBLASLt MXFP8, keep OutGrp32!
         useAttnOutGrp32 = true;
-      } else if (itC32 != g_useAttnGrp32Cache.end()) {
+      } else if (itC32 != plans->useAttnGrp32Cache.end()) {
         useAttnOutGrp32 = itC32->second;
       } else {
         // v6.8 Joint Chain ABBA Playoff: quantize into upper disjoint slice of d_scratch (never aliases QKV!)
@@ -7285,7 +7328,7 @@ struct FastCudaFullEngineImpl {
         float tB2 = timeKernelGraphLayers(runGrpOut, e0, e1);
         float tA2 = timeKernelGraphLayers(runTokOut, e0, e1);
         useAttnOutGrp32 = ((tB1 + tB2) < (tA1 + tA2) * grp32Credit);
-        g_useAttnGrp32Cache[c32Key] = useAttnOutGrp32;
+        plans->useAttnGrp32Cache[c32Key] = useAttnOutGrp32;
       }
       if (useAttnOutGrp32) attnVariant = attnGrpVariant;
       else                 useFusedOutRms = false;
@@ -7296,8 +7339,8 @@ struct FastCudaFullEngineImpl {
       if (C_DIM == 256) prepareDualFfnFp16Attrs<256,  768>(hasClip);
       else              prepareDualFfnFp16Attrs<384, 1024>(hasClip);
       auto dKey = std::make_tuple(gpuIdx, M, C_DIM, FFN_DIM, (int)hasClip);
-      auto it = g_i8DualVariantCache.find(dKey);
-      if (it != g_i8DualVariantCache.end()) {
+      auto it = plans->i8DualVariantCache.find(dKey);
+      if (it != plans->i8DualVariantCache.end()) {
         i8DualVar = it->second;
       } else {
         float bestMs = 1e9f;
@@ -7310,7 +7353,7 @@ struct FastCudaFullEngineImpl {
           if (ms < bestMs) { bestMs = ms; bestV = v; }
         }
         i8DualVar = bestV;
-        g_i8DualVariantCache[dKey] = bestV;
+        plans->i8DualVariantCache[dKey] = bestV;
       }
     }
 
@@ -7336,8 +7379,8 @@ struct FastCudaFullEngineImpl {
         prepareDnGrp64Attrs<1024, 384>();
       }
       auto dgKey = std::make_tuple(gpuIdx, M, C_DIM, FFN_DIM, (int)hasClip);
-      auto itDg = g_i8DualGrpVariantCache.find(dgKey);
-      if (itDg != g_i8DualGrpVariantCache.end()) {
+      auto itDg = plans->i8DualGrpVariantCache.find(dgKey);
+      if (itDg != plans->i8DualGrpVariantCache.end()) {
         i8DualGrpVar = itDg->second;
       } else {
         float bestMs = 1e9f; int bestV = 0;
@@ -7351,12 +7394,12 @@ struct FastCudaFullEngineImpl {
           if (ms < bestMs) { bestMs = ms; bestV = v; }
         }
         i8DualGrpVar = bestV;
-        g_i8DualGrpVariantCache[dgKey] = bestV;
+        plans->i8DualGrpVariantCache[dgKey] = bestV;
       }
 
       auto dnKey = std::make_tuple(gpuIdx, M, FFN_DIM, C_DIM, (int)multiStream);
-      auto itDn = g_i8DnGrpVariantCache.find(dnKey);
-      if (itDn != g_i8DnGrpVariantCache.end()) {
+      auto itDn = plans->i8DnGrpVariantCache.find(dnKey);
+      if (itDn != plans->i8DnGrpVariantCache.end()) {
         i8DnGrpVar = itDn->second;
       } else {
         float bestMs = 1e9f; int bestV = 0;
@@ -7370,7 +7413,7 @@ struct FastCudaFullEngineImpl {
           if (ms < bestMs) { bestMs = ms; bestV = v; }
         }
         i8DnGrpVar = bestV;
-        g_i8DnGrpVariantCache[dnKey] = bestV;
+        plans->i8DnGrpVariantCache[dnKey] = bestV;
       }
 
       // v6.5: Autotune Fused DnGrp64+Res+nextNorm1 FIRST so Joint Chain Playoff credits saved RMSNorm!
@@ -7379,8 +7422,8 @@ struct FastCudaFullEngineImpl {
         if (C_DIM == 256) prepareGrpResRmsAttrs<768,  256, false>();
         else              prepareGrpResRmsAttrs<1024, 384, false>();
         auto drKey = std::make_tuple(gpuIdx, M, C_DIM, (int)multiStream);
-        auto itDr = g_fusedDnRmsCache.find(drKey);
-        if (itDr != g_fusedDnRmsCache.end()) {
+        auto itDr = plans->fusedDnRmsCache.find(drKey);
+        if (itDr != plans->fusedDnRmsCache.end()) {
           useFusedDnRms = itDr->second.first;
           i8DnRmsVar    = itDr->second.second;
         } else {
@@ -7413,7 +7456,7 @@ struct FastCudaFullEngineImpl {
           float tA2 = timeKernelGraphLayers(runSep, e0, e1);
           useFusedDnRms = ((tB1 + tB2) < (tA1 + tA2) * 0.99f);
           i8DnRmsVar = bestFusV;
-          g_fusedDnRmsCache[drKey] = {useFusedDnRms, i8DnRmsVar};
+          plans->fusedDnRmsCache[drKey] = {useFusedDnRms, i8DnRmsVar};
         }
       }
 
@@ -7426,8 +7469,8 @@ struct FastCudaFullEngineImpl {
         prepareDnGrp128Attrs<1024, 384>();
       }
       auto dn128Key = std::make_tuple(gpuIdx, M, FFN_DIM, C_DIM, (int)multiStream);
-      auto itDn128 = g_i8DnGrp128VariantCache.find(dn128Key);
-      if (itDn128 != g_i8DnGrp128VariantCache.end()) {
+      auto itDn128 = plans->i8DnGrp128VariantCache.find(dn128Key);
+      if (itDn128 != plans->i8DnGrp128VariantCache.end()) {
         i8DnGrp128Var = itDn128->second;
       } else {
         float bestMs = 1e9f, secondMs = 1e9f; int bestV = 0, secondV = -1;
@@ -7454,16 +7497,16 @@ struct FastCudaFullEngineImpl {
           if ((tB1 + tB2) < (tA1 + tA2)) bestV = secondV;
         }
         i8DnGrp128Var = bestV;
-        g_i8DnGrp128VariantCache[dn128Key] = bestV;
+        plans->i8DnGrp128VariantCache[dn128Key] = bestV;
       }
 
       int forceG64 = -1;
       if (const char* envG64 = std::getenv("KATAGO_FASTCUDA_FORCE_GRP64")) forceG64 = std::atoi(envG64);
       auto c64Key = std::make_tuple(gpuIdx, M, C_DIM, FFN_DIM, (int)hasClip, (int)multiStream);
-      auto itC64 = g_ffnInt8ModeCache.find(c64Key);
+      auto itC64 = plans->ffnInt8ModeCache.find(c64Key);
       if (forceG64 >= 0 && forceG64 <= 2) {
         ffnInt8Mode = forceG64;
-      } else if (itC64 != g_ffnInt8ModeCache.end()) {
+      } else if (itC64 != plans->ffnInt8ModeCache.end()) {
         ffnInt8Mode = itC64->second;
       } else {
         auto runTokFfn = [&](const DeviceLayerWeights& Li) {
@@ -7517,7 +7560,7 @@ struct FastCudaFullEngineImpl {
         float tB2 = timeKernelGraphLayers(runBestGrp, e0, e1);
         float tA2 = timeKernelGraphLayers(runTokFfn,  e0, e1);
         ffnInt8Mode = ((tB1 + tB2) < (tA1 + tA2) * ffnGrpCredit) ? bestGrpMode : 0;
-        g_ffnInt8ModeCache[c64Key] = ffnInt8Mode;
+        plans->ffnInt8ModeCache[c64Key] = ffnInt8Mode;
       }
       if (ffnInt8Mode != 1) useFusedDnRms = false;
     }
@@ -7529,8 +7572,8 @@ struct FastCudaFullEngineImpl {
       if (C_DIM == 256) prepareDualFfnInt8BlkAttrs<256,  768>(hasClip, outNv4);
       else              prepareDualFfnInt8BlkAttrs<384, 1024>(hasClip, outNv4);
       auto bKey = std::make_tuple(gpuIdx, M, C_DIM, FFN_DIM, (int)hasClip, (int)outNv4);
-      auto itB = g_i8DualBlkVariantCache.find(bKey);
-      if (itB != g_i8DualBlkVariantCache.end()) {
+      auto itB = plans->i8DualBlkVariantCache.find(bKey);
+      if (itB != plans->i8DualBlkVariantCache.end()) {
         i8DualBlkVar = itB->second;
       } else {
         uint8_t* p_q = reinterpret_cast<uint8_t*>(d_scratch);
@@ -7546,7 +7589,7 @@ struct FastCudaFullEngineImpl {
           if (ms < bestMs) { bestMs = ms; bestV = v; }
         }
         i8DualBlkVar = bestV;
-        g_i8DualBlkVariantCache[bKey] = bestV;
+        plans->i8DualBlkVariantCache[bKey] = bestV;
       }
     }
 
@@ -7589,10 +7632,9 @@ struct FastCudaFullEngineImpl {
   int autotuneAttnMode(int outMode) {
     prepareAttnAttrs(outMode);
 
-    std::lock_guard<std::mutex> lock(g_fcAutotuneMutex);
     auto cacheKey = std::make_tuple(gpuIdx, boardLen, microB, H_DIM, (int)useQKNorm, (int)hasMask, (int)useFp8Attn, outMode, (int)multiStream);
-    auto it = g_attnVariantCache.find(cacheKey);
-    if (it != g_attnVariantCache.end()) {
+    auto it = plans->attnVariantCache.find(cacheKey);
+    if (it != plans->attnVariantCache.end()) {
       return it->second;
     }
 
@@ -7629,7 +7671,7 @@ struct FastCudaFullEngineImpl {
       float tA2 = timeKernelGraphLayers(runA, e0, e1);
       if ((tB1 + tB2) < (tA1 + tA2)) bestV = secondV;
     }
-    g_attnVariantCache[cacheKey] = bestV;
+    plans->attnVariantCache[cacheKey] = bestV;
     FC_CHECK_CUDA(cudaEventDestroy(e0));
     FC_CHECK_CUDA(cudaEventDestroy(e1));
     return bestV;
@@ -8154,6 +8196,14 @@ struct FastCudaFullEngineImpl {
       }
     }
 
+    const TuneMode policy = model.tuning.mode;
+    TimingCache disk(model.tuning, gpuIdx, "board", {
+      boardLen, C_DIM, nLayers, microB, (int)mode, (int)hasMask, (int)multiStream,
+      (int)hasModelClip, (int)useQKNorm, (int)(sidecar != nullptr)
+    });
+
+    plans = &disk.group<BoardPlans>();
+
     // v6.4 SM 12.0 Per-Shape Hybrid Autotune inside PERF_INT8_MX8 / PERF_INT8_DN4 / PERF_INT8_NV4:
     // Automatically picks Direct Grp32/Grp64 INT8 over cuBLASLt MXFP8 whenever cuBLASLt hits a
     // 170-SM wave cliff (e.g. b36 M=7200 B=32, b24 M=3600 B=16). Strictly higher accuracy, zero extra VRAM!
@@ -8168,23 +8218,15 @@ struct FastCudaFullEngineImpl {
     if (wantHybOut && forceI8Out != 0) {
       sm120UseInt8Out = true;
     }
-    if (wantHybOut && enableHybrid != 0) {
-      // Two streams may create their first handles concurrently. Do not let
-      // them publish different precision choices for the same shape. Lt
-      // plans also take g_fcAutotuneMutex, so hold a separate lock here.
-      static std::mutex hybridTuneMutex;
-      const std::lock_guard<std::mutex> hybridGuard(hybridTuneMutex);
+    if (model.tuning.enabled() && wantHybOut && enableHybrid != 0) {
+      // Hybrid selection may construct Lt plans, hence a distinct mutex.
+      const std::lock_guard<std::mutex> hybridGuard(plans->hybridMutex);
       const bool hasClip = hasModelClip;
-      auto hKey = std::make_tuple(gpuIdx, M, C_DIM, FFN_DIM, (int)hasClip, (int)multiStream);
-      bool foundHyb = false;
-      {
-        std::lock_guard<std::mutex> lock(g_fcAutotuneMutex);
-        auto it = g_sm120HybridCache.find(hKey);
-        if (it != g_sm120HybridCache.end()) {
-          if (forceI8Out == 0) sm120UseInt8Out = it->second.first;
-          if (wantHybFfn) sm120UseInt8Ffn = it->second.second;
-          foundHyb = true;
-        }
+      auto savedHybrid = disk.read("hybrid", {2,2});
+      bool foundHyb = !savedHybrid.empty();
+      if (foundHyb) {
+        if (!forceI8Out) sm120UseInt8Out = savedHybrid[0];
+        if (wantHybFfn) sm120UseInt8Ffn = savedHybrid[1];
       }
       if (!foundHyb) {
         const int nTuneL = std::min(nLayers, 12);
@@ -8200,8 +8242,8 @@ struct FastCudaFullEngineImpl {
         FC_CHECK_CUDA(cudaMemcpyAsync(dSF, hSf.data(), hSf.size() * sizeof(float), cudaMemcpyHostToDevice, stream));
         FC_CHECK_CUDA(cudaStreamSynchronize(stream));
 
-        plan_out_mx8.init(gpuIdx, lt, ws, wsSize, Mp, C_DIM, C_DIM,   false, 1.0f, d_qbuf, dWPool, d_sbuf, dSWPool, d_h_chunk);
-        if (wantHybFfn) plan_dn_mx8.init(gpuIdx, lt, ws, wsSize, Mp, C_DIM, FFN_DIM, false, 1.0f, d_qbuf, dWPool, d_sbuf, dSWPool, d_h_chunk);
+        plan_out_mx8.init(gpuIdx, lt, ws, wsSize, Mp, C_DIM, C_DIM,   false, 1.0f, d_qbuf, dWPool, d_sbuf, dSWPool, d_h_chunk, policy, disk);
+        if (wantHybFfn) plan_dn_mx8.init(gpuIdx, lt, ws, wsSize, Mp, C_DIM, FFN_DIM, false, 1.0f, d_qbuf, dWPool, d_sbuf, dSWPool, d_h_chunk, policy, disk);
 
         cudaEvent_t e0 = nullptr, e1 = nullptr;
         FC_CHECK_CUDA(cudaEventCreate(&e0));
@@ -8287,12 +8329,9 @@ struct FastCudaFullEngineImpl {
         FC_CHECK_CUDA(cudaFree(dWPool));
         FC_CHECK_CUDA(cudaFree(dSWPool));
         FC_CHECK_CUDA(cudaFree(dSF));
+        disk.save("hybrid", {pickI8Out, pickI8Ffn});
         if (sm120UseInt8Out) plan_out_mx8.destroy();
         if (wantHybFfn && sm120UseInt8Ffn) plan_dn_mx8.destroy();
-        if (wantHybFfn) {
-          std::lock_guard<std::mutex> lock(g_fcAutotuneMutex);
-          g_sm120HybridCache[hKey] = {pickI8Out, pickI8Ffn};
-        }
       }
     }
 
@@ -8441,18 +8480,18 @@ struct FastCudaFullEngineImpl {
 
     try {
       // v6.3: Full-rate FP16 Stem & Head on BOTH SM 8.9 (Ada) and SM 12.0 (Blackwell)!
-      plan_stem_fp16.init(gpuIdx, lt, ws, wsSize, Mp, C_DIM, 256, CUDA_R_16F, CUDA_R_16F, d_scratch, d_w_stem, d_h_chunk, CUBLAS_COMPUTE_16F);
+      plan_stem_fp16.init(gpuIdx, lt, ws, wsSize, Mp, C_DIM, 256, CUDA_R_16F, CUDA_R_16F, d_scratch, d_w_stem, d_h_chunk, CUBLAS_COMPUTE_16F, policy, disk);
       half* d_tip = d_scratch;
       void* d_pgv_raw = reinterpret_cast<uint8_t*>(d_scratch) + (size_t)Mp * 2048;
       headFp16 = true;
-      plan_head_fp32.init(gpuIdx, lt, ws, wsSize, Mp, PGV, C_DIM, CUDA_R_16F, CUDA_R_16F, d_tip, d_w_pgv, d_pgv_raw, CUBLAS_COMPUTE_16F);
+      plan_head_fp32.init(gpuIdx, lt, ws, wsSize, Mp, PGV, C_DIM, CUDA_R_16F, CUDA_R_16F, d_tip, d_w_pgv, d_pgv_raw, CUBLAS_COMPUTE_16F, policy, disk);
 
-      if (needQkvMx8 && !plan_qkv_mx8.initialized) plan_qkv_mx8.init(gpuIdx, lt, ws, wsSize, Mp, 3 * C_DIM,   C_DIM,   false, 0.0f, d_qbuf, dW, d_sbuf, dSW, d_scratch);
-      if (needQkvNv4 && !plan_qkv_nv4.initialized) plan_qkv_nv4.init(gpuIdx, lt, ws, wsSize, Mp, 3 * C_DIM,   C_DIM,   true,  0.0f, d_qbuf, dW, d_sbuf, dSW, d_scratch);
-      if (needOutMx8 && !plan_out_mx8.initialized) plan_out_mx8.init(gpuIdx, lt, ws, wsSize, Mp, C_DIM,       C_DIM,   false, 1.0f, d_qbuf, dW, d_sbuf, dSW, d_h_chunk);
-      if (needUgMx8  && !plan_ug_mx8.initialized)  plan_ug_mx8.init (gpuIdx, lt, ws, wsSize, Mp, 2 * FFN_DIM, C_DIM,   false, 0.0f, d_qbuf, dW, d_sbuf, dSW, d_scratch);
-      if (needDnMx8  && !plan_dn_mx8.initialized)  plan_dn_mx8.init (gpuIdx, lt, ws, wsSize, Mp, C_DIM,       FFN_DIM, false, 1.0f, d_qbuf, dW, d_sbuf, dSW, d_h_chunk);
-      if (needDnNv4  && !plan_dn_nv4.initialized)  plan_dn_nv4.init (gpuIdx, lt, ws, wsSize, Mp, C_DIM,       FFN_DIM, true,  1.0f, d_qbuf, dW, d_sbuf, dSW, d_h_chunk);
+      if (needQkvMx8 && !plan_qkv_mx8.initialized) plan_qkv_mx8.init(gpuIdx, lt, ws, wsSize, Mp, 3 * C_DIM,   C_DIM,   false, 0.0f, d_qbuf, dW, d_sbuf, dSW, d_scratch, policy, disk);
+      if (needQkvNv4 && !plan_qkv_nv4.initialized) plan_qkv_nv4.init(gpuIdx, lt, ws, wsSize, Mp, 3 * C_DIM,   C_DIM,   true,  0.0f, d_qbuf, dW, d_sbuf, dSW, d_scratch, policy, disk);
+      if (needOutMx8 && !plan_out_mx8.initialized) plan_out_mx8.init(gpuIdx, lt, ws, wsSize, Mp, C_DIM,       C_DIM,   false, 1.0f, d_qbuf, dW, d_sbuf, dSW, d_h_chunk, policy, disk);
+      if (needUgMx8  && !plan_ug_mx8.initialized)  plan_ug_mx8.init (gpuIdx, lt, ws, wsSize, Mp, 2 * FFN_DIM, C_DIM,   false, 0.0f, d_qbuf, dW, d_sbuf, dSW, d_scratch, policy, disk);
+      if (needDnMx8  && !plan_dn_mx8.initialized)  plan_dn_mx8.init (gpuIdx, lt, ws, wsSize, Mp, C_DIM,       FFN_DIM, false, 1.0f, d_qbuf, dW, d_sbuf, dSW, d_h_chunk, policy, disk);
+      if (needDnNv4  && !plan_dn_nv4.initialized)  plan_dn_nv4.init (gpuIdx, lt, ws, wsSize, Mp, C_DIM,       FFN_DIM, true,  1.0f, d_qbuf, dW, d_sbuf, dSW, d_h_chunk, policy, disk);
     } catch (...) {
       cudaFree(dW);
       cudaFree(dSW);
@@ -8467,8 +8506,32 @@ struct FastCudaFullEngineImpl {
     FC_CHECK_CUDA(cudaMemsetAsync(d_qbuf,    0x15, (size_t)M * (size_t)std::max(C_DIM * 2, FFN_DIM), stream));
     FC_CHECK_CUDA(cudaStreamSynchronize(stream));
     if (!packedTrunk) {
-      autotuneAttn();
-      autotuneInt8Kernels();
+      std::lock_guard<std::mutex> guard(plans->legacyMutex);
+      auto saved = disk.read("legacy", {
+        boardLen == 19 ? 15 : useFp8Attn ? 4 : 14, boardLen == 19 ? 15 : useFp8Attn ? 4 : 14,
+        12,12,12,4, C_DIM == 256 ? 8 : 7, M >= 6000 ? 3 : 6,
+        C_DIM == 384 ? 7 : 8, C_DIM == 384 ? 4 : 3, 3,3,3,2,3,2,2
+      });
+      if (!saved.empty()) {
+        attnVariant = saved[0]; attnGrpVariant = saved[1];
+        i8QkvVar = saved[2]; i8OutVar = saved[3]; i8DnVar = saved[4]; i8DualVar = saved[5];
+        i8OutGrpVar = saved[6]; i8DualGrpVar = saved[7]; i8DnGrpVar = saved[8];
+        i8DnGrp128Var = saved[9]; i8DualBlkVar = saved[10];
+        i8OutRmsVar = saved[11]; i8DnRmsVar = saved[12];
+        useAttnOutGrp32 = saved[13]; ffnInt8Mode = saved[14];
+        useFusedOutRms = saved[15]; useFusedDnRms = saved[16];
+      }
+      if (saved.empty() && model.tuning.enabled()) {
+        autotuneAttn();
+        autotuneInt8Kernels();
+        disk.save("legacy", {attnVariant,attnGrpVariant,i8QkvVar,i8OutVar,i8DnVar,i8DualVar,
+          i8OutGrpVar,i8DualGrpVar,i8DnGrpVar,i8DnGrp128Var,i8DualBlkVar,i8OutRmsVar,
+          i8DnRmsVar,useAttnOutGrp32,ffnInt8Mode,useFusedOutRms,useFusedDnRms});
+      } else {
+        prepareAttnAttrs(layers[0].out_q == ProjQuant::INT8 ? (useAttnOutGrp32 ? 2 : 1) : 0);
+        if (C_DIM == 256) prepareLegacyAttrs<256,768>(hasModelClip);
+        else prepareLegacyAttrs<384,1024>(hasModelClip);
+      }
     }
     for (int i = 0; !packedTrunk && i < nLayers; i++) {
       if (layers[(size_t)i].ug_q == ProjQuant::NVFP4) {
@@ -8482,8 +8545,8 @@ struct FastCudaFullEngineImpl {
     if (const char* envV = std::getenv("KATAGO_FASTCUDA_VERBOSE")) {
       if (envV[0] == '1') {
         std::fprintf(stderr,
-          "[FC_AUTOTUNE] gpu=%d board=%dx%d B=%d microB=%d C=%d mode=%s hyb=(%d,%d) attn=%d g32=%d(v=%d,fRms=%d:%d) ffnM=%d(du=%d,dn=%d,d128=%d,fRms=%d:%d) i8Qkv=%d i8DualBlk=%d\n",
-          gpuIdx, boardLen, boardLen, totalB, microB, C_DIM, modeToString(mode),
+          "[FC_AUTOTUNE] enabled=%d gpu=%d board=%dx%d B=%d microB=%d C=%d mode=%s hyb=(%d,%d) attn=%d g32=%d(v=%d,fRms=%d:%d) ffnM=%d(du=%d,dn=%d,d128=%d,fRms=%d:%d) i8Qkv=%d i8DualBlk=%d\n",
+          (int)model.tuning.enabled(), gpuIdx, boardLen, boardLen, totalB, microB, C_DIM, modeToString(mode),
           (int)sm120UseInt8Out, (int)sm120UseInt8Ffn, attnVariant,
           (int)useAttnOutGrp32, i8OutGrpVar, (int)useFusedOutRms, i8OutRmsVar,
           ffnInt8Mode, i8DualGrpVar, i8DnGrpVar, i8DnGrp128Var, (int)useFusedDnRms, i8DnRmsVar,

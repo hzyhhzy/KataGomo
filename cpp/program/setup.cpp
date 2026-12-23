@@ -1,4 +1,7 @@
 #include "../program/setup.h"
+#ifdef USE_FASTCUDA_BACKEND
+#include "../neuralnet/fastcuda_tuning.h"
+#endif
 
 #include "../core/datetime.h"
 #include "../core/makedir.h"
@@ -207,44 +210,32 @@ vector<NNEvaluator*> Setup::initializeNNEvaluators(
       cfg.getInt("numEigenThreadsPerModel",1,1024);
 #endif
 
+    // Preserve model/thread specificity before considering backend aliases.
+    // A legacy CUDA config must not silently put every FastCUDA worker on GPU 0.
+    const auto deviceForThread = [&](const string& threadIdx) {
+      const string model = "Model" + idxStr;
+      const string thread = "Thread" + threadIdx;
+      for(const string& suffix : {model + thread, model, thread, string()}) {
+        for(const string& key : {backendPrefix+"DeviceToUse", backendPrefix+"GpuToUse"}) {
+          if(cfg.contains(key+suffix))
+            return cfg.getInt(key+suffix,0,1023);
+        }
+#ifdef USE_FASTCUDA_BACKEND
+        for(const char* key : {"cudaDeviceToUse", "cudaGpuToUse"}) {
+          if(cfg.contains(key+suffix))
+            return cfg.getInt(key+suffix,0,1023);
+        }
+#endif
+        for(const char* key : {"deviceToUse", "gpuToUse"}) {
+          if(cfg.contains(key+suffix))
+            return cfg.getInt(key+suffix,0,1023);
+        }
+      }
+      return -1;
+    };
     vector<int> gpuIdxByServerThread;
-    for(int j = 0; j<numNNServerThreadsPerModel; j++) {
-      string threadIdxStr = Global::intToString(j);
-      if(cfg.contains(backendPrefix+"DeviceToUseModel"+idxStr+"Thread"+threadIdxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"DeviceToUseModel"+idxStr+"Thread"+threadIdxStr,0,1023));
-      else if(cfg.contains(backendPrefix+"GpuToUseModel"+idxStr+"Thread"+threadIdxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"GpuToUseModel"+idxStr+"Thread"+threadIdxStr,0,1023));
-      else if(cfg.contains("deviceToUseModel"+idxStr+"Thread"+threadIdxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt("deviceToUseModel"+idxStr+"Thread"+threadIdxStr,0,1023));
-      else if(cfg.contains("gpuToUseModel"+idxStr+"Thread"+threadIdxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt("gpuToUseModel"+idxStr+"Thread"+threadIdxStr,0,1023));
-      else if(cfg.contains(backendPrefix+"DeviceToUseModel"+idxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"DeviceToUseModel"+idxStr,0,1023));
-      else if(cfg.contains(backendPrefix+"GpuToUseModel"+idxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"GpuToUseModel"+idxStr,0,1023));
-      else if(cfg.contains("deviceToUseModel"+idxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt("deviceToUseModel"+idxStr,0,1023));
-      else if(cfg.contains("gpuToUseModel"+idxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt("gpuToUseModel"+idxStr,0,1023));
-      else if(cfg.contains(backendPrefix+"DeviceToUseThread"+threadIdxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"DeviceToUseThread"+threadIdxStr,0,1023));
-      else if(cfg.contains(backendPrefix+"GpuToUseThread"+threadIdxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"GpuToUseThread"+threadIdxStr,0,1023));
-      else if(cfg.contains("deviceToUseThread"+threadIdxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt("deviceToUseThread"+threadIdxStr,0,1023));
-      else if(cfg.contains("gpuToUseThread"+threadIdxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt("gpuToUseThread"+threadIdxStr,0,1023));
-      else if(cfg.contains(backendPrefix+"DeviceToUse"))
-        gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"DeviceToUse",0,1023));
-      else if(cfg.contains(backendPrefix+"GpuToUse"))
-        gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"GpuToUse",0,1023));
-      else if(cfg.contains("deviceToUse"))
-        gpuIdxByServerThread.push_back(cfg.getInt("deviceToUse",0,1023));
-      else if(cfg.contains("gpuToUse"))
-        gpuIdxByServerThread.push_back(cfg.getInt("gpuToUse",0,1023));
-      else
-        gpuIdxByServerThread.push_back(-1);
-    }
+    for(int j = 0; j<numNNServerThreadsPerModel; j++)
+      gpuIdxByServerThread.push_back(deviceForThread(Global::intToString(j)));
 
     string homeDataDirOverride = loadHomeDataDirOverride(cfg);
 
@@ -356,6 +347,10 @@ vector<NNEvaluator*> Setup::initializeNNEvaluators(
     backendNumThreads = cfg.getInt("backendNumThreads", 1, 4096);
 
 #endif
+    int fastcudaTuneMode = 2;
+#ifdef USE_FASTCUDA_BACKEND
+    fastcudaTuneMode = static_cast<int>(fc::readTuneMode(cfg));
+#endif
     NNEvaluator* nnEval = new NNEvaluator(
       nnModelName,
       nnModelFile,
@@ -381,7 +376,8 @@ vector<NNEvaluator*> Setup::initializeNNEvaluators(
       nnRandSeed,
       (forcedSymmetry >= 0 ? false : nnRandomize),
       defaultSymmetry,
-      backendNumThreads
+      backendNumThreads,
+      fastcudaTuneMode
     );
 
     nnEval->spawnServerThreads();
