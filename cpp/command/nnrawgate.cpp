@@ -590,7 +590,7 @@ int MainCmds::nnrawgate(const vector<string>& args) {
   cfg.overrideKey("numNNServerThreadsPerModel","1");
 #ifdef USE_FASTCUDA_BACKEND
   // This command creates and manages its own lanes.
-  cfg.overrideKey("stream","1");
+  cfg.overrideKey("fastcudaNumStreams","1");
 #endif
   cfg.overrideKey("nnRandomize","false");
   cfg.overrideKey("nnForcedSymmetry","0");
