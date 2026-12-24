@@ -2,6 +2,8 @@
 
 [FastCUDA · 五子棋 B36 和 B24 三卡实测与配置](docs/fastcuda-20261221/README.md) · 2026-12-21
 
+[FastCUDA 的 stream 和动态 batch](docs/fastcuda-20261221/README.md#fastcuda-的-stream-和动态-batch) · 默认每卡两流。旧配置若已手动重复映射同一张卡，可加 `stream = 1` 保持原并发数。
+
 This branch(BWnoscore2023) removed komi and score
 Branch "BW2023" reserved komi and score
   

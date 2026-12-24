@@ -167,6 +167,7 @@ NNEvaluator::NNEvaluator(
    m_resultBufss(NULL),
    m_currentResultBufsLen(0),
    m_currentResultBufsIdx(0),
+   maxRowsToSendPerBatch(maxBatchSize),
    m_oldestResultBufsIdx(0)
 {
   if(nnXLen > NNPos::MAX_BOARD_LEN)
@@ -281,6 +282,16 @@ Logger* NNEvaluator::getLogger() {
 bool NNEvaluator::isNeuralNetLess() const {
   return debugSkipNeuralNet;
 }
+void NNEvaluator::setMaxRowsToSendPerBatch(int rows) {
+  lock_guard<std::mutex> lock(bufferMutex);
+  if(rows <= 0 || rows > maxNumRows)
+    throw StringError("Invalid neural net batch limit");
+  // A queued full buffer has implicit length equal to the active limit.
+  if(m_currentResultBufsLen != 0 || m_currentResultBufsIdx != m_oldestResultBufsIdx)
+    throw StringError("Cannot change the neural net batch limit with pending requests");
+  maxRowsToSendPerBatch = rows;
+}
+
 int NNEvaluator::getMaxBatchSize() const {
   return maxNumRows;
 }
@@ -1218,7 +1229,7 @@ void NNEvaluator::serve(
     //We grabbed a buffer that clients have already entirely moved onward from.
     else {
       m_oldestResultBufsIdx = (m_oldestResultBufsIdx + 1) & numResultBufssMask;
-      numRows = maxNumRows;
+      numRows = maxRowsToSendPerBatch;
     }
 
     numOngoingEvals += 1;
@@ -1442,7 +1453,7 @@ void NNEvaluator::evaluate(
     serverWaitingForBatchStart.notify_one();
 
   bool overlooped = false;
-  if(m_currentResultBufsLen >= maxNumRows) {
+  if(m_currentResultBufsLen >= maxRowsToSendPerBatch) {
     m_currentResultBufsLen = 0;
     m_currentResultBufsIdx = (m_currentResultBufsIdx + 1) & numResultBufssMask;
     overlooped = m_currentResultBufsIdx == m_oldestResultBufsIdx;

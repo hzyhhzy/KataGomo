@@ -161,6 +161,7 @@ class NNEvaluator {
   Logger* getLogger();
   bool isNeuralNetLess() const;
   int getMaxBatchSize() const;
+  void setMaxRowsToSendPerBatch(int rows);
   int getNumGpus() const;
   int getNumServerThreads() const;
   std::set<int> getGpuIdxs() const;
@@ -315,6 +316,7 @@ class NNEvaluator {
   NNResultBuf*** m_resultBufss;
   int m_currentResultBufsLen; //Number of rows used in in the latest (not yet full) resultBufss.
   int m_currentResultBufsIdx; //Index of the current resultBufs being filled.
+  int maxRowsToSendPerBatch; // May be reduced between benchmark runs without reallocating the buffers.
   int m_oldestResultBufsIdx; //Index of the oldest resultBufs that still needs to be processed by a server thread
   friend class ONNXModelHeader;
  public:

@@ -563,6 +563,10 @@ int MainCmds::benchmarknn(const vector<string>& args) {
   // startup topology to one lane, stop it before timing, then install exactly S
   // benchmark lanes on the same configured device.
   cfg.overrideKey("numNNServerThreadsPerModel","1");
+#ifdef USE_FASTCUDA_BACKEND
+  // This command creates and manages its own lanes.
+  cfg.overrideKey("stream","1");
+#endif
   cfg.overrideKey("nnRandomize","false");
   cfg.overrideKey("nnForcedSymmetry","0");
   cfg.overrideKey("debugSkipNeuralNet","false");

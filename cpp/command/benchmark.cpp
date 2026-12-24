@@ -1,3 +1,4 @@
+#include "../program/fastcudaconfig.h"
 #include "../core/global.h"
 #include "../core/config_parser.h"
 #include "../core/fileutils.h"
@@ -21,6 +22,7 @@ using namespace std;
 static NNEvaluator* createNNEval(int maxNumThreads, CompactSgf* sgf, const string& modelFile, Logger& logger, ConfigParser& cfg, const SearchParams& params);
 
 static vector<PlayUtils::BenchmarkResults> doFixedTuneThreads(
+  const FastCudaConfig& sizing,
   const SearchParams& params,
   const CompactSgf* sgf,
   int numPositionsPerGame,
@@ -31,6 +33,7 @@ static vector<PlayUtils::BenchmarkResults> doFixedTuneThreads(
   bool printElo
 );
 static vector<PlayUtils::BenchmarkResults> doAutoTuneThreads(
+  const FastCudaConfig& sizing,
   const SearchParams& params,
   const CompactSgf* sgf,
   int numPositionsPerGame,
@@ -169,6 +172,8 @@ int MainCmds::benchmark(const vector<string>& args) {
     sgf = CompactSgf::parse(sgfData);
   }
 
+  const FastCudaConfig sizing(cfg);
+  sizing.fillMissing(cfg,false);
   SearchParams params = Setup::loadSingleParams(cfg,Setup::SETUP_FOR_BENCHMARK);
   params.maxVisits = maxVisits;
   params.maxPlayouts = maxVisits;
@@ -176,7 +181,7 @@ int MainCmds::benchmark(const vector<string>& args) {
 
   Setup::initializeSession(cfg);
 
-  if(cfg.contains("nnMaxBatchSize"))
+  if(!FastCudaConfig::enabled && cfg.contains("nnMaxBatchSize"))
     cout << "WARNING: Your nnMaxBatchSize is hardcoded to " + cfg.getString("nnMaxBatchSize") + ", ignoring it and assuming it is >= threads, for this benchmark." << endl;
 
   NNEvaluator* nnEval = NULL;
@@ -232,17 +237,17 @@ int MainCmds::benchmark(const vector<string>& args) {
 
   vector<PlayUtils::BenchmarkResults> results;
   if(!autoTuneThreads) {
-    results = doFixedTuneThreads(params,sgf,numPositionsPerGame,nnEval,logger,secondsPerGameMove,numThreadsToTest,true);
+    results = doFixedTuneThreads(sizing,params,sgf,numPositionsPerGame,nnEval,logger,secondsPerGameMove,numThreadsToTest,true);
   }
   else {
-    results = doAutoTuneThreads(params,sgf,numPositionsPerGame,nnEval,logger,secondsPerGameMove,reallocateNNEvalWithEnoughBatchSize);
+    results = doAutoTuneThreads(sizing,params,sgf,numPositionsPerGame,nnEval,logger,secondsPerGameMove,reallocateNNEvalWithEnoughBatchSize);
   }
 
   if(numThreadsToTest.size() > 1 || autoTuneThreads) {
     PlayUtils::BenchmarkResults::printEloComparison(results,secondsPerGameMove);
 
     cout << "If you care about performance, you may want to edit numSearchThreads in " << cfg.getFileName() << " based on the above results!" << endl;
-    if(cfg.contains("nnMaxBatchSize"))
+    if(!FastCudaConfig::enabled && cfg.contains("nnMaxBatchSize"))
       cout << "WARNING: Your nnMaxBatchSize is hardcoded to " + cfg.getString("nnMaxBatchSize") + ", recommend deleting it and using the default (which this benchmark assumes)" << endl;
 #ifdef USE_EIGEN_BACKEND
     if(cfg.contains("numEigenThreadsPerModel")) {
@@ -282,7 +287,7 @@ static void warmStartNNEval(const CompactSgf* sgf, Logger& logger, const SearchP
 static NNEvaluator* createNNEval(int maxNumThreads, CompactSgf* sgf, const string& modelFile, Logger& logger, ConfigParser& cfg, const SearchParams& params) {
   const int maxConcurrentEvals = maxNumThreads * 2 + 16; // * 2 + 16 just to give plenty of headroom
   int expectedConcurrentEvals = maxNumThreads;
-  const int defaultMaxBatchSize = std::max(8,((maxNumThreads+3)/4)*4);
+  const int defaultMaxBatchSize = FastCudaConfig::enabled ? FastCudaConfig(cfg).batchFor(maxNumThreads) : std::max(8,((maxNumThreads+3)/4)*4);
 
   Rand seedRand;
 
@@ -316,8 +321,13 @@ static NNEvaluator* createNNEval(int maxNumThreads, CompactSgf* sgf, const strin
   return nnEval;
 }
 
-static void setNumThreads(SearchParams& params, NNEvaluator* nnEval, Logger& logger, int numThreads, const CompactSgf* sgf) {
+static void setNumThreads(const FastCudaConfig& sizing, SearchParams& params, NNEvaluator* nnEval, Logger& logger, int numThreads, const CompactSgf* sgf) {
   params.numThreads = numThreads;
+  if(FastCudaConfig::enabled) {
+    const int batch = sizing.batchFor(numThreads);
+    nnEval->setMaxRowsToSendPerBatch(batch);
+    cout << "FastCUDA numSearchThreads=" << numThreads << " nnMaxBatchSize=" << batch << endl;
+  }
 #ifdef USE_EIGEN_BACKEND
   //Eigen is a little interesting in that by default, it sets numNNServerThreadsPerModel based on numSearchThreads
   //So, reset the number of threads in the nnEval each time we change the search numthreads
@@ -339,6 +349,7 @@ static void setNumThreads(SearchParams& params, NNEvaluator* nnEval, Logger& log
 }
 
 static vector<PlayUtils::BenchmarkResults> doFixedTuneThreads(
+  const FastCudaConfig& sizing,
   const SearchParams& params,
   const CompactSgf* sgf,
   int numPositionsPerGame,
@@ -358,7 +369,7 @@ static vector<PlayUtils::BenchmarkResults> doFixedTuneThreads(
   for(int i = 0; i<numThreadsToTest.size(); i++) {
     const PlayUtils::BenchmarkResults* baseline = (i == 0) ? NULL : &results[0];
     SearchParams thisParams = params;
-    setNumThreads(thisParams,nnEval,logger,numThreadsToTest[i],sgf);
+    setNumThreads(sizing,thisParams,nnEval,logger,numThreadsToTest[i],sgf);
     PlayUtils::BenchmarkResults result = PlayUtils::benchmarkSearchOnPositionsAndPrint(
       thisParams,
       sgf,
@@ -375,6 +386,7 @@ static vector<PlayUtils::BenchmarkResults> doFixedTuneThreads(
 }
 
 static vector<PlayUtils::BenchmarkResults> doAutoTuneThreads(
+  const FastCudaConfig& sizing,
   const SearchParams& params,
   const CompactSgf* sgf,
   int numPositionsPerGame,
@@ -395,7 +407,7 @@ static vector<PlayUtils::BenchmarkResults> doAutoTuneThreads(
       const PlayUtils::BenchmarkResults* baseline = NULL;
       bool printElo = false;
       SearchParams thisParams = params;
-      setNumThreads(thisParams,nnEval,logger,numThreads,sgf);
+      setNumThreads(sizing,thisParams,nnEval,logger,numThreads,sgf);
       PlayUtils::BenchmarkResults result = PlayUtils::benchmarkSearchOnPositionsAndPrint(
         thisParams,
         sgf,
@@ -883,7 +895,7 @@ int MainCmds::genconfig(const vector<string>& args, const string& firstCommand) 
       cout << "Running quick initial benchmark at 16 threads!" << endl;
       vector<int> numThreads = {16};
       reallocateNNEvalWithEnoughBatchSize(std::max(16,ternarySearchInitialMax));
-      vector<PlayUtils::BenchmarkResults> results = doFixedTuneThreads(params,sgf,3,nnEval,logger,secondsPerGameMove,numThreads,false);
+      vector<PlayUtils::BenchmarkResults> results = doFixedTuneThreads(FastCudaConfig(cfg),params,sgf,3,nnEval,logger,secondsPerGameMove,numThreads,false);
       double visitsPerSecond = results[0].totalVisits / (results[0].totalSeconds + 0.00001);
       //Make tests use about 2 seconds each
       maxVisits = (int64_t)round(2.0 * visitsPerSecond/100.0) * 100;
@@ -901,7 +913,7 @@ int MainCmds::genconfig(const vector<string>& args, const string& firstCommand) 
     cout << "Tuning using " << maxVisits << " visits." << endl;
 
     vector<PlayUtils::BenchmarkResults> results;
-    results = doAutoTuneThreads(params,sgf,numPositionsPerGame,nnEval,logger,secondsPerGameMove,reallocateNNEvalWithEnoughBatchSize);
+    results = doAutoTuneThreads(FastCudaConfig(cfg),params,sgf,numPositionsPerGame,nnEval,logger,secondsPerGameMove,reallocateNNEvalWithEnoughBatchSize);
 
     PlayUtils::BenchmarkResults::printEloComparison(results,secondsPerGameMove);
     int bestIdx = 0;
