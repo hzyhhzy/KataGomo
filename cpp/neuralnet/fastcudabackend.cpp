@@ -403,6 +403,7 @@ struct ComputeHandle {
       logger->write(
         "FastCUDA SM" + Global::intToString(prop.major) + Global::intToString(prop.minor) +
         " engine initialized: gpu=" + Global::intToString(gpuIdx) +
+        " streams=" + Global::intToString(concurrentStreams) +
         " tuneMode=" + Global::intToString((int)model->hostData.tuning.mode) +
         " board=" + Global::intToString(nnXLen) + "x" + Global::intToString(nnYLen) +
         " B=" + Global::intToString(maxBatchSize) +
@@ -913,7 +914,7 @@ void NeuralNet::getOutput(
         inputBuffers->userInputBuffer + inputBuffers->singleInputElts * (size_t)b0
       );
     }
-    gpuHandle->engine->launchGraphAsync();
+    gpuHandle->engine->launchGraphAsync(batchSize);
     if(fullBatch) {
       gpuHandle->engine->downloadOutputsBlobAsync(inputBuffers->outputBlob, inputBuffers->outputBlobBytes);
     } else {
@@ -934,7 +935,7 @@ void NeuralNet::getOutput(
       inputBuffers->userInputBuffer,
       inputBuffers->userInputGlobalBuffer
     );
-    gpuHandle->engine->launchGraphAsync();
+    gpuHandle->engine->launchGraphAsync(batchSize);
     if(fullBatch) {
       gpuHandle->engine->downloadOutputsBlobAsync(inputBuffers->outputBlob, inputBuffers->outputBlobBytes);
     } else {
@@ -1195,7 +1196,7 @@ bool NeuralNet::benchmarkDeviceOnlyOutput(
 
   gpuHandle->engine->uploadInputsAsync(batchSize, inputBuffers->userInputBuffer, inputBuffers->userInputGlobalBuffer);
   for(int i = 0; i < numWarmups; i++) {
-    gpuHandle->engine->launchGraphAsync();
+    gpuHandle->engine->launchGraphAsync(batchSize);
   }
 
   gpuHandle->engine->poisonDeviceOutputsAsync(batchSize);
@@ -1216,7 +1217,7 @@ bool NeuralNet::benchmarkDeviceOnlyOutput(
     if(beforeTimedLoop) beforeTimedLoop();
     for(int i = 0; i < numIterations; i++) {
       fcCudaErr("eventRecordStart", cudaEventRecord(startEvents[(size_t)i], stream));
-      gpuHandle->engine->launchGraphAsync();
+      gpuHandle->engine->launchGraphAsync(batchSize);
       fcCudaErr("eventRecordEnd",   cudaEventRecord(endEvents[(size_t)i], stream));
     }
     gpuHandle->engine->synchronizeStream();

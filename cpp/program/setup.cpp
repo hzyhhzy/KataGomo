@@ -1,3 +1,4 @@
+#include "../program/fastcudaconfig.h"
 #include "../program/setup.h"
 #ifdef USE_FASTCUDA_BACKEND
 #include "../neuralnet/fastcuda_tuning.h"
@@ -229,6 +230,9 @@ vector<NNEvaluator*> Setup::initializeNNEvaluators(
     vector<int> gpuIdxByServerThread;
     for(int j = 0; j<numNNServerThreadsPerModel; j++)
       gpuIdxByServerThread.push_back(deviceForThread(Global::intToString(j)));
+
+    FastCudaConfig(cfg).expand(gpuIdxByServerThread);
+    numNNServerThreadsPerModel = (int)gpuIdxByServerThread.size();
 
     string homeDataDirOverride = loadHomeDataDirOverride(cfg);
 

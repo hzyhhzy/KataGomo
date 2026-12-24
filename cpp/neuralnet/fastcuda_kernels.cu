@@ -6506,7 +6506,43 @@ bool loadQuantSidecar(const std::string& path, QuantSidecarData& out, std::strin
 // FastCudaFullEngineImpl
 // ============================================================================
 
-struct FastCudaFullEngineImpl {
+// All shape-dependent descriptors live on the owning GPU. Only one
+// CPU worker uses a handle, and a captured graph stores its own arguments.
+struct ChunkPlan {
+  int microB = 0;
+  int M = 0;
+  int Mp = 0;
+  int Mp_alloc = 0;
+  DenseGemmPlan plan_stem_fp16;
+  DenseGemmPlan plan_head_fp32;
+  BlkGemmPlan plan_qkv_mx8, plan_qkv_nv4, plan_out_mx8, plan_ug_mx8, plan_dn_mx8, plan_dn_nv4;
+
+  void setSize(int batch, int area) {
+    microB = batch;
+    M = batch * area;
+    Mp = ((M + 127) / 128) * 128;
+    Mp_alloc = ((M + 383) / 384) * 384;
+  }
+
+  void release() noexcept {
+    plan_stem_fp16.destroy();
+    plan_head_fp32.destroy();
+    plan_qkv_mx8.destroy();
+    plan_qkv_nv4.destroy();
+    plan_out_mx8.destroy();
+    plan_ug_mx8.destroy();
+    plan_dn_mx8.destroy();
+    plan_dn_nv4.destroy();
+  }
+};
+
+struct FastCudaFullEngineImpl : ChunkPlan {
+  std::vector<ChunkPlan> tails;
+  struct PartialGraph {
+    int batch = 0;
+    cudaGraphExec_t exec = nullptr;
+  };
+  std::vector<PartialGraph> partialGraphs;
   std::shared_ptr<PackedTrunk> packedTrunk;
 
   int gpuIdx = 0;
@@ -6515,11 +6551,7 @@ struct FastCudaFullEngineImpl {
   int S = 225;
   int maskWords = 8;
   int totalB = 0;
-  int microB = 0;
   int nChunks = 0;
-  int M = 0;
-  int Mp = 0;
-  int Mp_alloc = 0;
 
   int C_DIM = 384;
   int H_DIM = 12;
@@ -6623,10 +6655,6 @@ struct FastCudaFullEngineImpl {
 
   std::vector<DeviceLayerWeights> layers;
   std::vector<void*> ownedDevicePtrs;
-
-  DenseGemmPlan plan_stem_fp16;
-  DenseGemmPlan plan_head_fp32;
-  BlkGemmPlan plan_qkv_mx8, plan_qkv_nv4, plan_out_mx8, plan_ug_mx8, plan_dn_mx8, plan_dn_nv4;
 
   template<int H, bool QKN, bool MSK, int OUT_MODE>
   void prepareAttn15SmemAttr() const {
@@ -7852,8 +7880,7 @@ struct FastCudaFullEngineImpl {
     }
   }
 
-  void enqueueChunk(int chunkIdx, cudaStream_t s) {
-    const int bOff = chunkIdx * microB;
+  void enqueueChunk(int bOff, cudaStream_t s) {
 
     // 0. Extract mask if HAS_MASK
     if (hasMask) {
@@ -7893,7 +7920,7 @@ struct FastCudaFullEngineImpl {
     plan_stem_fp16.run(lt, ws, wsSize, d_scratch, d_w_stem, d_h_chunk, s);
 
     // 2. Trunk Layers
-    if (packedTrunk) packedTrunk->enqueue(s);
+    if (packedTrunk) packedTrunk->enqueue(microB, s);
     else enqueueGenericTrunk(s);
 
     // 3. Final TrunkTip BN+Act -> Combined 1x1 Conv (FP16 on SM89, FP32 on SM120) -> Zero-Spill W32 Fused Policy+Value Head (v6.1)
@@ -8071,9 +8098,7 @@ struct FastCudaFullEngineImpl {
       microB = totalB;
       nChunks = 1;
     }
-    M = microB * S;
-    Mp = ((M + 127) / 128) * 128;
-    Mp_alloc = ((M + 383) / 384) * 384; // Exact multiple of 64, 96, and 128!
+    setSize(microB, S);
 
     FC_CHECK_LT(cublasLtCreate(&lt));
     FC_CHECK_CUDA(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
@@ -8479,19 +8504,35 @@ struct FastCudaFullEngineImpl {
     FC_CHECK_CUDA(cudaMemset(dSW, 127, 1 * 1024 * 1024));
 
     try {
-      // v6.3: Full-rate FP16 Stem & Head on BOTH SM 8.9 (Ada) and SM 12.0 (Blackwell)!
-      plan_stem_fp16.init(gpuIdx, lt, ws, wsSize, Mp, C_DIM, 256, CUDA_R_16F, CUDA_R_16F, d_scratch, d_w_stem, d_h_chunk, CUBLAS_COMPUTE_16F, policy, disk);
-      half* d_tip = d_scratch;
-      void* d_pgv_raw = reinterpret_cast<uint8_t*>(d_scratch) + (size_t)Mp * 2048;
       headFp16 = true;
-      plan_head_fp32.init(gpuIdx, lt, ws, wsSize, Mp, PGV, C_DIM, CUDA_R_16F, CUDA_R_16F, d_tip, d_w_pgv, d_pgv_raw, CUBLAS_COMPUTE_16F, policy, disk);
+      auto prepare = [&](ChunkPlan& shape, TuneMode selection, const TimingCache& cache) {
+        // v6.3: Full-rate FP16 Stem & Head on BOTH SM 8.9 (Ada) and SM 12.0 (Blackwell)!
+        shape.plan_stem_fp16.init(gpuIdx, lt, ws, wsSize, shape.Mp, C_DIM, 256, CUDA_R_16F, CUDA_R_16F, d_scratch, d_w_stem, d_h_chunk, CUBLAS_COMPUTE_16F, selection, cache);
+        half* d_tip = d_scratch;
+        void* d_pgv_raw = reinterpret_cast<uint8_t*>(d_scratch) + (size_t)shape.Mp * 2048;
+        shape.plan_head_fp32.init(gpuIdx, lt, ws, wsSize, shape.Mp, PGV, C_DIM, CUDA_R_16F, CUDA_R_16F, d_tip, d_w_pgv, d_pgv_raw, CUBLAS_COMPUTE_16F, selection, cache);
 
-      if (needQkvMx8 && !plan_qkv_mx8.initialized) plan_qkv_mx8.init(gpuIdx, lt, ws, wsSize, Mp, 3 * C_DIM,   C_DIM,   false, 0.0f, d_qbuf, dW, d_sbuf, dSW, d_scratch, policy, disk);
-      if (needQkvNv4 && !plan_qkv_nv4.initialized) plan_qkv_nv4.init(gpuIdx, lt, ws, wsSize, Mp, 3 * C_DIM,   C_DIM,   true,  0.0f, d_qbuf, dW, d_sbuf, dSW, d_scratch, policy, disk);
-      if (needOutMx8 && !plan_out_mx8.initialized) plan_out_mx8.init(gpuIdx, lt, ws, wsSize, Mp, C_DIM,       C_DIM,   false, 1.0f, d_qbuf, dW, d_sbuf, dSW, d_h_chunk, policy, disk);
-      if (needUgMx8  && !plan_ug_mx8.initialized)  plan_ug_mx8.init (gpuIdx, lt, ws, wsSize, Mp, 2 * FFN_DIM, C_DIM,   false, 0.0f, d_qbuf, dW, d_sbuf, dSW, d_scratch, policy, disk);
-      if (needDnMx8  && !plan_dn_mx8.initialized)  plan_dn_mx8.init (gpuIdx, lt, ws, wsSize, Mp, C_DIM,       FFN_DIM, false, 1.0f, d_qbuf, dW, d_sbuf, dSW, d_h_chunk, policy, disk);
-      if (needDnNv4  && !plan_dn_nv4.initialized)  plan_dn_nv4.init (gpuIdx, lt, ws, wsSize, Mp, C_DIM,       FFN_DIM, true,  1.0f, d_qbuf, dW, d_sbuf, dSW, d_h_chunk, policy, disk);
+        if (needQkvMx8 && !shape.plan_qkv_mx8.initialized) shape.plan_qkv_mx8.init(gpuIdx, lt, ws, wsSize, shape.Mp, 3 * C_DIM,   C_DIM,   false, 0.0f, d_qbuf, dW, d_sbuf, dSW, d_scratch, selection, cache);
+        if (needQkvNv4 && !shape.plan_qkv_nv4.initialized) shape.plan_qkv_nv4.init(gpuIdx, lt, ws, wsSize, shape.Mp, 3 * C_DIM,   C_DIM,   true,  0.0f, d_qbuf, dW, d_sbuf, dSW, d_scratch, selection, cache);
+        if (needOutMx8 && !shape.plan_out_mx8.initialized) shape.plan_out_mx8.init(gpuIdx, lt, ws, wsSize, shape.Mp, C_DIM,       C_DIM,   false, 1.0f, d_qbuf, dW, d_sbuf, dSW, d_h_chunk, selection, cache);
+        if (needUgMx8  && !shape.plan_ug_mx8.initialized)  shape.plan_ug_mx8.init (gpuIdx, lt, ws, wsSize, shape.Mp, 2 * FFN_DIM, C_DIM,   false, 0.0f, d_qbuf, dW, d_sbuf, dSW, d_scratch, selection, cache);
+        if (needDnMx8  && !shape.plan_dn_mx8.initialized)  shape.plan_dn_mx8.init (gpuIdx, lt, ws, wsSize, shape.Mp, C_DIM,       FFN_DIM, false, 1.0f, d_qbuf, dW, d_sbuf, dSW, d_h_chunk, selection, cache);
+        if (needDnNv4  && !shape.plan_dn_nv4.initialized)  shape.plan_dn_nv4.init (gpuIdx, lt, ws, wsSize, shape.Mp, C_DIM,       FFN_DIM, true,  1.0f, d_qbuf, dW, d_sbuf, dSW, d_h_chunk, selection, cache);
+      };
+      prepare(*this, policy, disk);
+
+      // The tuned trunk works at every row count. Prepare the smaller Lt
+      // descriptors with deterministic heuristics at startup, without
+      // benchmarking each possible tail or writing new cache files.
+      tails.resize(microB);
+      TimingCache preset;
+      preset.deviceKey = disk.deviceKey;
+      for (int b = 1; b < microB; ++b) {
+        tails[b].setSize(b, S);
+        prepare(tails[b], TuneMode::Preset, preset);
+      }
+      // Bound executable graph memory even for large benchmark thread sweeps.
+      partialGraphs.resize(std::min(totalB, 64));
     } catch (...) {
       cudaFree(dW);
       cudaFree(dSW);
@@ -8562,11 +8603,11 @@ struct FastCudaFullEngineImpl {
     FC_CHECK_CUDA(cudaMemsetAsync(d_grp_scale, 0, grpScaleElts * sizeof(float), stream));
 
     // Warmup once outside capture, then capture ENTIRE network into ONE single CUDA Graph!
-    for (int c = 0; c < nChunks; c++) enqueueChunk(c, stream);
+    for (int c = 0; c < nChunks; c++) enqueueChunk(c * microB, stream);
     FC_CHECK_CUDA(cudaStreamSynchronize(stream));
 
     FC_CHECK_CUDA(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
-    for (int c = 0; c < nChunks; c++) enqueueChunk(c, stream);
+    for (int c = 0; c < nChunks; c++) enqueueChunk(c * microB, stream);
     FC_CHECK_CUDA(cudaStreamEndCapture(stream, &graph));
     FC_CHECK_CUDA(cudaGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
 
@@ -8576,7 +8617,7 @@ struct FastCudaFullEngineImpl {
       chunkGraphExecs.resize((size_t)nChunks, nullptr);
       for (int c = 0; c < nChunks; c++) {
         FC_CHECK_CUDA(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
-        enqueueChunk(c, stream);
+        enqueueChunk(c * microB, stream);
         FC_CHECK_CUDA(cudaStreamEndCapture(stream, &chunkGraphs[(size_t)c]));
         FC_CHECK_CUDA(cudaGraphInstantiate(&chunkGraphExecs[(size_t)c], chunkGraphs[(size_t)c], nullptr, nullptr, 0));
       }
@@ -8586,7 +8627,60 @@ struct FastCudaFullEngineImpl {
     FC_CHECK_CUDA(cudaStreamSynchronize(stream));
   }
 
+  cudaGraphExec_t captureTail(int offset, int rows) {
+    // Use the tail's geometry throughout the stem, packed or legacy trunk,
+    // and heads. Restore the full shape even if CUDA rejects the capture.
+    struct ScopedShape {
+      ChunkPlan& current;
+      ChunkPlan& tail;
+      ScopedShape(ChunkPlan& a, ChunkPlan& b) : current(a), tail(b) { std::swap(current, tail); }
+      ~ScopedShape() { std::swap(current, tail); }
+    } scope(*this, tails[rows]);
+    cudaGraph_t g = nullptr;
+    cudaGraphExec_t exec = nullptr;
+    FC_CHECK_CUDA(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+    try {
+      enqueueChunk(offset, stream);
+    } catch (...) {
+      (void)cudaStreamEndCapture(stream, &g);
+      if (g) (void)cudaGraphDestroy(g);
+      throw;
+    }
+    FC_CHECK_CUDA(cudaStreamEndCapture(stream, &g));
+    const auto status = cudaGraphInstantiate(&exec, g, nullptr, nullptr, 0);
+    (void)cudaGraphDestroy(g);
+    FC_CHECK_CUDA(status);
+    return exec;
+  }
+
+  void launch(int batch) {
+    if (batch <= 0 || batch > totalB)
+      throw std::invalid_argument("FastCUDA: invalid batch size");
+    if (batch == totalB) {
+      FC_CHECK_CUDA(cudaGraphLaunch(graphExec, stream));
+      return;
+    }
+    // Reuse complete chunks at their original I/O offsets. A partial
+    // graph is keyed by the whole batch, since its offset matters too.
+    const int full = batch / microB;
+    const int rows = batch % microB;
+    for (int c = 0; c < full; ++c)
+      FC_CHECK_CUDA(cudaGraphLaunch(chunkGraphExecs[c], stream));
+    if (rows == 0) return;
+    auto& entry = partialGraphs[batch % partialGraphs.size()];
+    if (entry.batch != batch) {
+      if (entry.exec) FC_CHECK_CUDA(cudaGraphExecDestroy(entry.exec));
+      entry = {};
+      entry.exec = captureTail(full * microB, rows);
+      entry.batch = batch;
+    }
+    FC_CHECK_CUDA(cudaGraphLaunch(entry.exec, stream));
+  }
+
   void destroy() noexcept {
+    for (auto& entry : partialGraphs)
+      if (entry.exec) (void)cudaGraphExecDestroy(entry.exec);
+    partialGraphs.clear();
     for (auto& ge : chunkGraphExecs)        { if (ge) (void)cudaGraphExecDestroy(ge); ge = nullptr; }
     for (auto& g  : chunkGraphs)            { if (g)  (void)cudaGraphDestroy(g);      g  = nullptr; }
     for (auto& ev : h2dChunkEvents)         { if (ev) (void)cudaEventDestroy(ev);     ev = nullptr; }
@@ -8597,14 +8691,8 @@ struct FastCudaFullEngineImpl {
     if (graphExec) { (void)cudaGraphExecDestroy(graphExec); graphExec = nullptr; }
     if (graph)     { (void)cudaGraphDestroy(graph);         graph = nullptr; }
     packedTrunk.reset();
-    plan_stem_fp16.destroy();
-    plan_head_fp32.destroy();
-    plan_qkv_mx8.destroy();
-    plan_qkv_nv4.destroy();
-    plan_out_mx8.destroy();
-    plan_ug_mx8.destroy();
-    plan_dn_mx8.destroy();
-    plan_dn_nv4.destroy();
+    for (auto& shape : tails) shape.release();
+    release();
     for (void* p : ownedDevicePtrs) {
       if (p) (void)cudaFree(p);
     }
@@ -8733,8 +8821,8 @@ void FastCudaFullEngine::waitChunkD2h(int chunkIdx) {
   }
 }
 
-void FastCudaFullEngine::launchGraphAsync() {
-  FC_CHECK_CUDA(cudaGraphLaunch(impl->graphExec, impl->stream));
+void FastCudaFullEngine::launchGraphAsync(int actualBatchSize) {
+  impl->launch(actualBatchSize);
 }
 
 void FastCudaFullEngine::poisonDeviceOutputsAsync(int actualBatchSize) {
@@ -8764,7 +8852,7 @@ void FastCudaFullEngine::runFullIO(
   float* hostPolicy, float* hostValue, float* hostScoreValue, float* hostOwnership
 ) {
   uploadInputsAsync(actualBatchSize, hostSpatial, hostGlobal);
-  launchGraphAsync();
+  launchGraphAsync(actualBatchSize);
   downloadOutputsAsync(actualBatchSize, hostPolicy, hostValue, hostScoreValue, hostOwnership);
   synchronizeStream();
 }

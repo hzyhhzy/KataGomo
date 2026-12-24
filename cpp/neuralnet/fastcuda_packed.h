@@ -20,7 +20,7 @@ struct PackedBuffers {
 class PackedTrunk {
  public:
   virtual ~PackedTrunk() = default;
-  virtual void enqueue(cudaStream_t stream) const = 0;
+  virtual void enqueue(int batch, cudaStream_t stream) const = 0;
   virtual int attentionVariant() const = 0;
   virtual const char* attentionName() const = 0;
 };

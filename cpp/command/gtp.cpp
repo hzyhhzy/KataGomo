@@ -1,3 +1,4 @@
+#include "../program/fastcudaconfig.h"
 #include "../core/global.h"
 #include "../core/commandloop.h"
 #include "../core/config_parser.h"
@@ -1161,6 +1162,7 @@ int MainCmds::gtp(const vector<string>& args) {
     cerr << "Using " + initialRules.toStringMaybeNice() + " rules initially, unless GTP/GUI overrides this" << endl;
   }
 
+  FastCudaConfig(cfg).fillMissing(cfg,true);
   SearchParams initialParams = Setup::loadSingleParams(cfg,Setup::SETUP_FOR_GTP);
   logger.write("Using " + Global::intToString(initialParams.numThreads) + " CPU thread(s) for search");
   //Set a default for conservativePass that differs from matches or selfplay

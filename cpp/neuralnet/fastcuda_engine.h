@@ -188,7 +188,7 @@ class FastCudaFullEngine {
     float* hostOwnership
   );
   void waitChunkD2h(int chunkIdx);
-  void launchGraphAsync();
+  void launchGraphAsync(int actualBatchSize);
   void poisonDeviceOutputsAsync(int actualBatchSize);
 
   void downloadOutputsAsync(

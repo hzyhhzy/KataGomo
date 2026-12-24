@@ -2016,7 +2016,7 @@ struct Trunk final : PackedTrunk {
   static constexpr int F = C == 384 ? 1024 : 768, L = C == 384 ? 36 : 24, H = C / 32;
   static constexpr int NA = SIDE == 19 ? 6 : 5;
   std::shared_ptr<const PackedWeights<C, SIDE>> parameters;
-  // Mp is the parent engine's allocation stride (a multiple of 384).
+  // Mp is the active padded stride, bounded by the parent allocation.
   // All projection tiles divide this stride, so cp.async can read a full
   // tile even on the last partial batch. Stores are bounded by M.
   int M, Mp, B;
@@ -2216,7 +2216,17 @@ struct Trunk final : PackedTrunk {
     }
   }
 
-  void enqueue(cudaStream_t s) const override {
+  void enqueue(int batch, cudaStream_t s) const override {
+    // Only the launch geometry changes. The weights, buffer addresses and
+    // selected variants are shared by all graph sizes on this handle.
+    Trunk shape = *this;
+    shape.B = batch;
+    shape.M = batch * SIDE * SIDE;
+    shape.Mp = ((shape.M + 383) / 384) * 384;
+    shape.enqueueLayers(s);
+  }
+
+  void enqueueLayers(cudaStream_t s) const {
     for (const auto& d : parameters->layers) {
       rmsnormInt8WarpKernel<C><<<Mp / 8, 256, 0, s>>>(x, d.n1, q, sa, M, Mp, d.eps1);
       projection<C, 3 * C, false, false>(best.qkv, q, d.qkv, scratch, s);
@@ -2344,7 +2354,8 @@ struct Trunk final : PackedTrunk {
     best.out = choose("out", outChoices, [&](int v, const Layer& d) { launchOut(v, d, stream); });
     best.ug = choose("ug", ugChoices, [&](int v, const Layer& d) { launchUg(v, d, stream); });
     best.down = choose("dn", 5, [&](int v, const Layer& d) { launchDown(v, d, stream); });
-    disk.save("trunk", {best.qkv, best.attention, best.out, best.ug, best.down});
+    const std::initializer_list<int> choices = {best.qkv, best.attention, best.out, best.ug, best.down};
+    disk.save("trunk", choices);
     cache.emplace(key, best);
   }
 };

@@ -588,6 +588,10 @@ int MainCmds::nnrawgate(const vector<string>& args) {
     throw StringError("nnrawgate: corpus must contain at least max-batch rows");
 
   cfg.overrideKey("numNNServerThreadsPerModel","1");
+#ifdef USE_FASTCUDA_BACKEND
+  // This command creates and manages its own lanes.
+  cfg.overrideKey("stream","1");
+#endif
   cfg.overrideKey("nnRandomize","false");
   cfg.overrideKey("nnForcedSymmetry","0");
   cfg.overrideKey("debugSkipNeuralNet","false");
