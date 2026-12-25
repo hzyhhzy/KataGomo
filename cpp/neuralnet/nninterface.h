@@ -60,7 +60,7 @@ namespace NeuralNet {
   // Model I/O -----------------------------------------------------------------
 
 #ifdef USE_FASTCUDA_BACKEND
-  void setFastCudaTuning(LoadedModel* model, int mode, const std::string& home);
+  void setFastCudaTuning(LoadedModel* model, int mode, const std::string& home, Logger* logger);
 #endif
   LoadedModel* loadModelFile(const std::string& file, const std::string& expectedSha256);
   void freeLoadedModel(LoadedModel* loadedModel);
