@@ -254,8 +254,8 @@ struct LoadedModel {
   LoadedModel& operator=(const LoadedModel&) = delete;
 };
 
-void NeuralNet::setFastCudaTuning(LoadedModel* model, int mode, const std::string& home) {
-  model->hostData.tuning = fc::tuneSettings(static_cast<fc::TuneMode>(mode),home);
+void NeuralNet::setFastCudaTuning(LoadedModel* model, int mode, const std::string& home, Logger* logger) {
+  model->hostData.tuning = fc::tuneSettings(static_cast<fc::TuneMode>(mode),home,logger);
 }
 
 struct ComputeContext {

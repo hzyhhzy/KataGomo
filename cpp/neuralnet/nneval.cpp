@@ -208,7 +208,7 @@ NNEvaluator::NNEvaluator(
     std::unique(gpuIdxs.begin(), gpuIdxs.end());
     loadedModel = NeuralNet::loadModelFile(modelFileName,expectedSha256);
 #ifdef USE_FASTCUDA_BACKEND
-    NeuralNet::setFastCudaTuning(loadedModel,fastcudaTuneMode,homeDataDirOverride);
+    NeuralNet::setFastCudaTuning(loadedModel,fastcudaTuneMode,homeDataDirOverride,logger);
 #else
     (void)fastcudaTuneMode;
 #endif
