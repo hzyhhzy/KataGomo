@@ -345,8 +345,10 @@ vector<NNEvaluator*> Setup::initializeNNEvaluators(
 
 #endif
     int fastcudaTuneMode = 2;
+    bool useCudaGraphs = false;
 #ifdef USE_FASTCUDA_BACKEND
     fastcudaTuneMode = static_cast<int>(fc::readTuneMode(cfg));
+    useCudaGraphs = cfg.contains("cudaUseCudaGraphs") && cfg.getEnabled("cudaUseCudaGraphs") == enabled_t::True;
 #endif
     NNEvaluator* nnEval = new NNEvaluator(
       nnModelName,
@@ -374,7 +376,8 @@ vector<NNEvaluator*> Setup::initializeNNEvaluators(
       (forcedSymmetry >= 0 ? false : nnRandomize),
       defaultSymmetry,
       backendNumThreads,
-      fastcudaTuneMode
+      fastcudaTuneMode,
+      useCudaGraphs
     );
 
     nnEval->spawnServerThreads();

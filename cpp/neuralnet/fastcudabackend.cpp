@@ -254,8 +254,9 @@ struct LoadedModel {
   LoadedModel& operator=(const LoadedModel&) = delete;
 };
 
-void NeuralNet::setFastCudaTuning(LoadedModel* model, int mode, const std::string& home, Logger* logger) {
+void NeuralNet::setFastCudaTuning(LoadedModel* model, int mode, const std::string& home, Logger* logger, bool useCudaGraphs) {
   model->hostData.tuning = fc::tuneSettings(static_cast<fc::TuneMode>(mode),home,logger);
+  model->hostData.tuning.useCudaGraphs = useCudaGraphs;
 }
 
 struct ComputeContext {
@@ -404,6 +405,7 @@ struct ComputeHandle {
         "FastCUDA SM" + Global::intToString(prop.major) + Global::intToString(prop.minor) +
         " engine initialized: gpu=" + Global::intToString(gpuIdx) +
         " streams=" + Global::intToString(concurrentStreams) +
+        " cudaUseCudaGraphs=" + string(model->hostData.tuning.useCudaGraphs ? "true" : "false") +
         " tuneMode=" + Global::intToString((int)model->hostData.tuning.mode) +
         " board=" + Global::intToString(nnXLen) + "x" + Global::intToString(nnYLen) +
         " B=" + Global::intToString(maxBatchSize) +
