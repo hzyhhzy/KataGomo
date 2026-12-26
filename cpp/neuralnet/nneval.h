@@ -148,7 +148,8 @@ class NNEvaluator {
     bool doRandomize,
     int defaultSymmetry,
     int backendNumThr,
-    int fastcudaTuneMode = 2
+    int fastcudaTuneMode = 2,
+    bool useCudaGraphs = false
   );
   ~NNEvaluator();
 

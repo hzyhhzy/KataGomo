@@ -31,7 +31,7 @@ GTP 启动时以 G 表示展开前的 `numNNServerThreadsPerModel`（默认 1）
 
 `benchmark` 用本轮实际测试的线程数计算 B。设了 `nnMaxBatchSize` 时，各档沿用这个上限。启动日志中会打印每档的 T 和 B。独立的 `benchmarknn` 和 `nnrawgate` 仍按它们自己的命令行参数决定并发数。
 
-FastCUDA 会按实际局面数执行。满批沿用原有流程。未满批时，先处理完整分块，再按剩余行数运行最后一块。短批次与满批共用权重、工作区和主干选核结果，尾块的矩阵描述符在初始化时准备。首次遇到某个未满批大小时会捕获相应 CUDA Graph，之后复用，每个推理句柄最多缓存 64 个未满批的图。捕获不会触发现场测速。内部矩阵仍会按计算单元对齐，耗时不一定与实际行数成正比。
+FastCUDA 会按实际局面数执行。满批沿用原有流程。未满批时，先处理完整分块，再按剩余行数运行最后一块。短批次与满批共用权重、工作区和主干选核结果，尾块的矩阵描述符在初始化时准备。启用 CUDA Graph 后，首次遇到某个未满批大小时会捕获相应 CUDA Graph，之后复用，每个推理句柄最多缓存 64 个未满批的图。捕获不会触发现场测速。内部矩阵仍会按计算单元对齐，耗时不一定与实际行数成正比。
 
 可在仓库根目录执行 `python docs/fastcuda-20261221/check_batch.py /path/to/katago /path/to/model.bin.gz`，用一张卡检查 GTP 补齐规则、多个逻辑 server 的展开和 benchmark 切档。脚本运行短搜索，不比较速度。编译时开启 `-DKATAGO_BUILD_NNRAWGATE=ON` 后，可加 `--raw` 对 v102 模型逐一检查 1～64 行及交错批次，比较策略、价值、分数和归属四组原始输出与满批对应行的字节。
 
@@ -64,6 +64,12 @@ RTX 4060，B36 4066m，15×15，`nnMaxBatchSize = 32`、`numSearchThreads = 20`�
 | 动态批次版 | 4,648 | 467 | 2.375 s | 1,957 | 5.09 ms |
 
 两版每批平均约 10 行。按 GTP 日志的总 NN 行数除以搜索总时间，动态批次版在此场景下达到旧版的 **2.85 倍**。时间包含搜索和调度开销，结果只适用于这次未满批的对比。下文的满批吞吐沿用原实测数据。
+
+## CUDA Graph
+
+FastCUDA 默认关闭 CUDA Graph。省略配置、写 `cudaUseCudaGraphs = false` 或 `cudaUseCudaGraphs = auto` 都直接执行推理。要开启，在 cfg 中写 `cudaUseCudaGraphs = true`，或在启动命令末尾加 `-override-config cudaUseCudaGraphs=true`。开关对满批、未满批和分块流水线均生效。
+
+关闭时，FastCUDA 自动调优直接提交计算并使用 CUDA 事件计时。调优模式、流数和批量上限仍可独立设置。两种执行方式使用不同的调优缓存，第一次切换时可能重新调优。FastCUDA 专用路径的初始化日志显示实际的 `cudaUseCudaGraphs` 值。
 
 ## FastCUDA 调优模式
 

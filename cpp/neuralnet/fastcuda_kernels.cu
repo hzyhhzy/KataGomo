@@ -45,6 +45,21 @@ void checkLt(cublasStatus_t st, const char* file, int line) {
 #define FC_CHECK_CUDA(x) checkCuda((x), __FILE__, __LINE__)
 #define FC_CHECK_LT(x) checkLt((x), __FILE__, __LINE__)
 
+// Measure the same workload without graph capture when replay is disabled.
+template<typename Fn>
+float timeDirect(cudaStream_t stream, cudaEvent_t e0, cudaEvent_t e1, int reps, Fn&& run) {
+  run();
+  FC_CHECK_CUDA(cudaStreamSynchronize(stream));
+  FC_CHECK_CUDA(cudaEventRecord(e0, stream));
+  for (int r = 0; r < reps; r++) run();
+  FC_CHECK_CUDA(cudaEventRecord(e1, stream));
+  FC_CHECK_CUDA(cudaEventSynchronize(e1));
+  float ms = 0.0f;
+  FC_CHECK_CUDA(cudaEventElapsedTime(&ms, e0, e1));
+  return ms;
+}
+
+
 // ============================================================================
 // Common Device Helpers (SM 8.9 / SM 12.0 FastCUDA)
 // ============================================================================
@@ -6057,6 +6072,14 @@ struct BlkGemmPlan {
         continue;
       FC_CHECK_CUDA(cudaStreamSynchronize(st));
       if (pass < 0 || policy == TuneMode::Preset) { bestIdx = i; hit = pass < 0; break; }
+      if (!disk.useCudaGraphs) {
+        const float ms = timeDirect(st, e0, e1, 4, [&]() {
+          for (int r = 0; r < 10; r++)
+            FC_CHECK_LT(cublasLtMatmul(lt, desc, &alpha, dummyB, layA, dummyA, layB, &beta, dummyC, layC, dummyC, layC, &res[i].algo, ws, wsSize, st));
+        });
+        if (ms < bestMs) { bestMs = ms; bestIdx = i; }
+        continue;
+      }
       cudaGraph_t g = nullptr;
       cudaGraphExec_t inst = nullptr;
       FC_CHECK_CUDA(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal));
@@ -6597,6 +6620,7 @@ struct FastCudaFullEngineImpl : ChunkPlan {
   cudaStream_t stream = nullptr;
   cudaStream_t h2dStream = nullptr;
   cudaStream_t d2hStream = nullptr;
+  bool useCudaGraphs = false;
   cudaGraph_t graph = nullptr;
   cudaGraphExec_t graphExec = nullptr;
   std::vector<cudaGraph_t> chunkGraphs;
@@ -6871,6 +6895,10 @@ struct FastCudaFullEngineImpl : ChunkPlan {
     FC_CHECK_CUDA(cudaStreamSynchronize(stream));
     cudaGraph_t g = nullptr;
     cudaGraphExec_t inst = nullptr;
+    if (!useCudaGraphs)
+      return timeDirect(stream, e0, e1, 4, [&]() {
+        for (int l = 0; l < nTuneL; l++) fn(layers[(size_t)l]);
+      });
     FC_CHECK_CUDA(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
     for (int l = 0; l < nTuneL; l++) fn(layers[(size_t)l]);
     FC_CHECK_CUDA(cudaStreamEndCapture(stream, &g));
@@ -8221,6 +8249,7 @@ struct FastCudaFullEngineImpl : ChunkPlan {
       }
     }
 
+    useCudaGraphs = model.tuning.useCudaGraphs;
     const TuneMode policy = model.tuning.mode;
     TimingCache disk(model.tuning, gpuIdx, "board", {
       boardLen, C_DIM, nLayers, microB, (int)mode, (int)hasMask, (int)multiStream,
@@ -8277,6 +8306,10 @@ struct FastCudaFullEngineImpl : ChunkPlan {
           for (int l = 0; l < std::min(nTuneL, 4); l++) fn(l);
           FC_CHECK_CUDA(cudaStreamSynchronize(stream));
           cudaGraph_t g = nullptr; cudaGraphExec_t ge = nullptr;
+          if (!useCudaGraphs)
+            return timeDirect(stream, e0, e1, 4, [&]() {
+              for (int l = 0; l < nTuneL; l++) fn(l);
+            });
           FC_CHECK_CUDA(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
           for (int l = 0; l < nTuneL; l++) fn(l);
           FC_CHECK_CUDA(cudaStreamEndCapture(stream, &g));
@@ -8532,7 +8565,7 @@ struct FastCudaFullEngineImpl : ChunkPlan {
         prepare(tails[b], TuneMode::Preset, preset);
       }
       // Bound executable graph memory even for large benchmark thread sweeps.
-      partialGraphs.resize(std::min(totalB, 64));
+      if (useCudaGraphs) partialGraphs.resize(std::min(totalB, 64));
     } catch (...) {
       cudaFree(dW);
       cudaFree(dSW);
@@ -8606,6 +8639,7 @@ struct FastCudaFullEngineImpl : ChunkPlan {
     for (int c = 0; c < nChunks; c++) enqueueChunk(c * microB, stream);
     FC_CHECK_CUDA(cudaStreamSynchronize(stream));
 
+    if (!useCudaGraphs) return;
     FC_CHECK_CUDA(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
     for (int c = 0; c < nChunks; c++) enqueueChunk(c * microB, stream);
     FC_CHECK_CUDA(cudaStreamEndCapture(stream, &graph));
@@ -8627,7 +8661,14 @@ struct FastCudaFullEngineImpl : ChunkPlan {
     FC_CHECK_CUDA(cudaStreamSynchronize(stream));
   }
 
-  cudaGraphExec_t captureTail(int offset, int rows) {
+  void launchChunk(int c) {
+    if (useCudaGraphs)
+      FC_CHECK_CUDA(cudaGraphLaunch(chunkGraphExecs[c], stream));
+    else
+      enqueueChunk(c * microB, stream);
+  }
+
+  cudaGraphExec_t prepareTail(int offset, int rows) {
     // Use the tail's geometry throughout the stem, packed or legacy trunk,
     // and heads. Restore the full shape even if CUDA rejects the capture.
     struct ScopedShape {
@@ -8636,6 +8677,10 @@ struct FastCudaFullEngineImpl : ChunkPlan {
       ScopedShape(ChunkPlan& a, ChunkPlan& b) : current(a), tail(b) { std::swap(current, tail); }
       ~ScopedShape() { std::swap(current, tail); }
     } scope(*this, tails[rows]);
+    if (!useCudaGraphs) {
+      enqueueChunk(offset, stream);
+      return nullptr;
+    }
     cudaGraph_t g = nullptr;
     cudaGraphExec_t exec = nullptr;
     FC_CHECK_CUDA(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
@@ -8656,7 +8701,7 @@ struct FastCudaFullEngineImpl : ChunkPlan {
   void launch(int batch) {
     if (batch <= 0 || batch > totalB)
       throw std::invalid_argument("FastCUDA: invalid batch size");
-    if (batch == totalB) {
+    if (useCudaGraphs && batch == totalB) {
       FC_CHECK_CUDA(cudaGraphLaunch(graphExec, stream));
       return;
     }
@@ -8665,13 +8710,17 @@ struct FastCudaFullEngineImpl : ChunkPlan {
     const int full = batch / microB;
     const int rows = batch % microB;
     for (int c = 0; c < full; ++c)
-      FC_CHECK_CUDA(cudaGraphLaunch(chunkGraphExecs[c], stream));
+      launchChunk(c);
     if (rows == 0) return;
+    if (!useCudaGraphs) {
+      prepareTail(full * microB, rows);
+      return;
+    }
     auto& entry = partialGraphs[batch % partialGraphs.size()];
     if (entry.batch != batch) {
       if (entry.exec) FC_CHECK_CUDA(cudaGraphExecDestroy(entry.exec));
       entry = {};
-      entry.exec = captureTail(full * microB, rows);
+      entry.exec = prepareTail(full * microB, rows);
       entry.batch = batch;
     }
     FC_CHECK_CUDA(cudaGraphLaunch(entry.exec, stream));
@@ -8784,7 +8833,7 @@ void FastCudaFullEngine::launchChunkGraphAsync(int chunkIdx) {
   if (impl->h2dStream) {
     FC_CHECK_CUDA(cudaStreamWaitEvent(impl->stream, impl->h2dChunkEvents[(size_t)chunkIdx], 0));
   }
-  FC_CHECK_CUDA(cudaGraphLaunch(impl->chunkGraphExecs[(size_t)chunkIdx], impl->stream));
+  impl->launchChunk(chunkIdx);
   if (impl->d2hStream) {
     FC_CHECK_CUDA(cudaEventRecord(impl->chunkComputeDoneEvents[(size_t)chunkIdx], impl->stream));
   }
